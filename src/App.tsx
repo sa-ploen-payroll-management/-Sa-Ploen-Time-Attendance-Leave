@@ -752,6 +752,188 @@ export default function App() {
     });
   };
 
+  const handleSaveManualAttendance = async (payload: {
+    editingRecordId?: string;
+    employee: Employee;
+    date: string;
+    recordType: 'work' | 'absent';
+    checkInTime: string;
+    checkOutTime: string;
+    lateStatus: string;
+    lateMinutes: number;
+    totalHours: number | null;
+    note: string;
+  }) => {
+    const token = await getAccessToken();
+    const isEdit = Boolean(payload.editingRecordId);
+
+    const buildRecord = (existing?: AttendanceRecord): AttendanceRecord => {
+      if (payload.recordType === 'absent') {
+        return {
+          id: existing?.id || `abs_${Date.now()}`,
+          date: payload.date,
+          employeeId: payload.employee.id,
+          employeeName: payload.employee.name,
+          checkInTime: '-',
+          checkInCoords: '-',
+          checkInDistance: null,
+          lateStatus: 'ขาดงาน',
+          lateMinutes: 0,
+          checkOutTime: '-',
+          checkOutCoords: '-',
+          checkOutDistance: null,
+          totalHours: 0,
+          checkInPhotoUrl: '',
+          checkOutPhotoUrl: '',
+          recordType: 'absent',
+          note: payload.note,
+        };
+      }
+
+      const preservedInCoords =
+        existing &&
+        existing.recordType === 'work' &&
+        existing.checkInCoords &&
+        existing.checkInCoords !== '-'
+          ? existing.checkInCoords
+          : 'บันทึก/แก้ไขโดยเจ้าของร้าน';
+      const preservedOutCoords = payload.checkOutTime
+        ? existing &&
+          existing.recordType === 'work' &&
+          existing.checkOutCoords &&
+          existing.checkOutCoords !== '-'
+          ? existing.checkOutCoords
+          : 'บันทึก/แก้ไขโดยเจ้าของร้าน'
+        : '';
+
+      return {
+        id: existing?.id || `att_${Date.now()}`,
+        date: payload.date,
+        employeeId: payload.employee.id,
+        employeeName: payload.employee.name,
+        checkInTime: payload.checkInTime,
+        checkInCoords: preservedInCoords,
+        checkInDistance:
+          existing && existing.recordType === 'work' ? existing.checkInDistance : null,
+        lateStatus: payload.lateStatus,
+        lateMinutes: payload.lateMinutes,
+        checkOutTime: payload.checkOutTime,
+        checkOutCoords: preservedOutCoords,
+        checkOutDistance:
+          payload.checkOutTime && existing && existing.recordType === 'work'
+            ? existing.checkOutDistance
+            : null,
+        totalHours: payload.totalHours,
+        checkInPhotoUrl:
+          existing && existing.recordType === 'work' ? existing.checkInPhotoUrl : '',
+        checkOutPhotoUrl:
+          payload.checkOutTime && existing && existing.recordType === 'work'
+            ? existing.checkOutPhotoUrl
+            : '',
+        recordType: 'work',
+        note: payload.note,
+      };
+    };
+
+    const applyLocal = () => {
+      let next: AttendanceRecord[];
+      if (payload.editingRecordId) {
+        next = attendance.map((rec) =>
+          rec.id === payload.editingRecordId ? buildRecord(rec) : rec
+        );
+      } else {
+        next = [buildRecord(), ...attendance];
+      }
+      updateAttendanceState(next);
+      return next;
+    };
+
+    if (!token) {
+      applyLocal();
+      showToast(
+        'success',
+        isEdit
+          ? `แก้ไขเวลาทำงานของ ${payload.employee.name} เรียบร้อยแล้ว`
+          : `เพิ่มเวลาทำงานให้ ${payload.employee.name} เรียบร้อยแล้ว`
+      );
+      return;
+    }
+
+    const details = [
+      `พนักงาน: ${payload.employee.name}`,
+      `วันที่: ${payload.date}`,
+      payload.recordType === 'absent'
+        ? 'ประเภท: ขาดงาน'
+        : `เวลาทำงาน: ${payload.checkInTime}${payload.checkOutTime ? ` - ${payload.checkOutTime}` : ' (ยังไม่ลงเวลาออก)'}`,
+      payload.recordType === 'work' ? `สถานะ: ${payload.lateStatus}` : '',
+      payload.note ? `หมายเหตุ: ${payload.note}` : '',
+    ].filter(Boolean);
+
+    setConfirmation({
+      title: isEdit
+        ? 'ยืนยันแก้ไขเวลาทำงานลง Google Sheets'
+        : 'ยืนยันเพิ่มเวลาทำงานย้อนหลังลง Google Sheets',
+      description:
+        'ระบบจะอัปเดตบันทึกเวลาเข้า-ออกงานในแท็บ Attendance_Log ของ Google Sheets ให้ตรงกับข้อมูลที่แก้ไข',
+      details,
+      confirmLabel: 'ยืนยันบันทึกข้อมูล',
+      onConfirm: async () => {
+        const next = applyLocal();
+        try {
+          const { spreadsheetId } = await ensureSheetReady(token);
+          await writeAttendanceLogToSheet(token, spreadsheetId, next);
+          showToast(
+            'success',
+            isEdit
+              ? 'แก้ไขเวลาทำงานและอัปเดต Google Sheets เรียบร้อยแล้ว'
+              : 'เพิ่มเวลาทำงานและอัปเดต Google Sheets เรียบร้อยแล้ว'
+          );
+        } catch (err: any) {
+          showToast('error', err?.message || 'บันทึกในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้');
+        }
+      },
+    });
+  };
+
+  const handleDeleteAttendance = async (record: AttendanceRecord) => {
+    const token = await getAccessToken();
+
+    const applyLocal = () => {
+      const next = attendance.filter((r) => r.id !== record.id);
+      updateAttendanceState(next);
+      return next;
+    };
+
+    if (!token) {
+      applyLocal();
+      showToast('success', `ลบบันทึกเวลาของ ${record.employeeName} วันที่ ${record.date} แล้ว`);
+      return;
+    }
+
+    setConfirmation({
+      title: 'ยืนยันลบบันทึกเวลาทำงาน',
+      description:
+        'ระบบจะลบรายการนี้ออกจากระบบและอัปเดตแท็บ Attendance_Log ใน Google Sheets',
+      details: [
+        `พนักงาน: ${record.employeeName}`,
+        `วันที่: ${record.date}`,
+        `เวลา: ${record.checkInTime}${record.checkOutTime ? ` - ${record.checkOutTime}` : ''}`,
+      ],
+      isDestructive: true,
+      confirmLabel: 'ยืนยันลบรายการ',
+      onConfirm: async () => {
+        const next = applyLocal();
+        try {
+          const { spreadsheetId } = await ensureSheetReady(token);
+          await writeAttendanceLogToSheet(token, spreadsheetId, next);
+          showToast('success', 'ลบบันทึกเวลาและอัปเดต Google Sheets เรียบร้อยแล้ว');
+        } catch (err: any) {
+          showToast('error', err?.message || 'ลบในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้');
+        }
+      },
+    });
+  };
+
   const baseEmployeeNavItems: {
     id: AppTab;
     label: string;
@@ -907,6 +1089,8 @@ export default function App() {
             onSetupOrSyncSheet={handleSetupOrSyncSheet}
             onReviewLeave={handleReviewLeave}
             onMarkAbsent={handleMarkAbsent}
+            onSaveManualAttendance={handleSaveManualAttendance}
+            onDeleteAttendance={handleDeleteAttendance}
             onViewPhoto={(url, title) => setPhotoModal({ url, title })}
           />
         )}

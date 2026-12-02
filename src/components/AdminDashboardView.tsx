@@ -3,13 +3,17 @@ import { User } from 'firebase/auth';
 import {
   AlertCircle,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   Eye,
   FileSpreadsheet,
   Lock,
+  Pencil,
+  Plus,
   ShieldAlert,
+  Trash2,
   UserX,
   X,
 } from 'lucide-react';
@@ -20,6 +24,8 @@ import {
   StoreSettings,
 } from '../types/app';
 import {
+  calculateLateStatus,
+  calculateWorkingHours,
   exportAttendanceCsv,
   exportAttendanceExcel,
   exportLeaveCsv,
@@ -47,7 +53,33 @@ interface AdminDashboardViewProps {
     reviewerNote: string
   ) => Promise<void>;
   onMarkAbsent: (employee: Employee, date: string, note: string) => Promise<void>;
+  onSaveManualAttendance: (payload: {
+    editingRecordId?: string;
+    employee: Employee;
+    date: string;
+    recordType: 'work' | 'absent';
+    checkInTime: string;
+    checkOutTime: string;
+    lateStatus: string;
+    lateMinutes: number;
+    totalHours: number | null;
+    note: string;
+  }) => Promise<void>;
+  onDeleteAttendance: (record: AttendanceRecord) => Promise<void>;
   onViewPhoto: (url: string, title: string) => void;
+}
+
+function toTimeInputHHMM(raw: string): string {
+  const match = (raw || '').match(/^(\d{2}:\d{2})/);
+  return match ? match[1] : '';
+}
+
+function toFullTimeString(hhmm: string, original?: string): string {
+  if (!hhmm) return '';
+  if (original && original.startsWith(hhmm) && /^\d{2}:\d{2}:\d{2}$/.test(original)) {
+    return original;
+  }
+  return `${hhmm}:00`;
 }
 
 export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
@@ -63,6 +95,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onSetupOrSyncSheet,
   onReviewLeave,
   onMarkAbsent,
+  onSaveManualAttendance,
+  onDeleteAttendance,
   onViewPhoto,
 }) => {
   const [periodMode, setPeriodMode] = useState<'daily' | 'monthly'>('daily');
@@ -74,6 +108,17 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [absentEmpId, setAbsentEmpId] = useState('');
   const [absentDate, setAbsentDate] = useState(() => getLocalDateKey());
   const [absentNote, setAbsentNote] = useState('ไม่มาทำงานโดยไม่แจ้งล่วงหน้า');
+
+  // Add / Edit Attendance Modal state
+  const [showAttendanceModal, setShowAttendanceModal] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<AttendanceRecord | null>(null);
+  const [manualEmpId, setManualEmpId] = useState('');
+  const [manualDate, setManualDate] = useState(() => getLocalDateKey());
+  const [manualType, setManualType] = useState<'work' | 'absent'>('work');
+  const [manualCheckIn, setManualCheckIn] = useState('10:00');
+  const [manualCheckOut, setManualCheckOut] = useState('20:00');
+  const [manualNote, setManualNote] = useState('');
+  const [manualError, setManualError] = useState('');
 
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [copiedLink, setCopiedLink] = useState(false);
@@ -210,6 +255,131 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     setShowAbsentModal(false);
     await onMarkAbsent(emp, absentDate, absentNote.trim() || 'ขาดงาน');
     setAbsentNote('ไม่มาทำงานโดยไม่แจ้งล่วงหน้า');
+  };
+
+  const openCreateAttendanceModal = () => {
+    const defaultEmpId =
+      employeeFilter !== 'all'
+        ? employeeFilter
+        : settings.employees[0]?.id || '';
+    setEditingRecord(null);
+    setManualEmpId(defaultEmpId);
+    setManualDate(periodMode === 'daily' ? selectedDate : getLocalDateKey());
+    setManualType('work');
+    setManualCheckIn(settings.workStartTime || '10:00');
+    setManualCheckOut(settings.workEndTime || '20:00');
+    setManualNote('พนักงานลืมสแกนลงเวลา (เจ้าของร้านบันทึกให้)');
+    setManualError('');
+    setShowAttendanceModal(true);
+  };
+
+  const openEditAttendanceModal = (record: AttendanceRecord) => {
+    setEditingRecord(record);
+    setManualEmpId(record.employeeId);
+    setManualDate(record.date);
+    setManualType(record.recordType);
+    setManualCheckIn(
+      toTimeInputHHMM(record.checkInTime) || settings.workStartTime || '10:00'
+    );
+    setManualCheckOut(toTimeInputHHMM(record.checkOutTime));
+    setManualNote(record.note || '');
+    setManualError('');
+    setShowAttendanceModal(true);
+  };
+
+  const manualPreview = useMemo(() => {
+    if (manualType === 'absent') {
+      return { statusLabel: 'ขาดงาน', lateMinutes: 0, totalHours: 0 };
+    }
+    if (!manualCheckIn) {
+      return { statusLabel: '-', lateMinutes: 0, totalHours: null as number | null };
+    }
+    const late = calculateLateStatus(
+      manualCheckIn,
+      settings.workStartTime,
+      settings.lateAfterTime
+    );
+    const totalHours = manualCheckOut
+      ? calculateWorkingHours(
+          toFullTimeString(manualCheckIn, editingRecord?.checkInTime),
+          toFullTimeString(manualCheckOut, editingRecord?.checkOutTime)
+        )
+      : null;
+    return {
+      statusLabel: late.statusLabel,
+      lateMinutes: late.lateMinutes,
+      totalHours,
+    };
+  }, [
+    manualType,
+    manualCheckIn,
+    manualCheckOut,
+    settings.workStartTime,
+    settings.lateAfterTime,
+    editingRecord,
+  ]);
+
+  const handleManualAttendanceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualError('');
+
+    const matchedEmp =
+      settings.employees.find((item) => item.id === manualEmpId) ||
+      (editingRecord
+        ? {
+            id: editingRecord.employeeId,
+            name: editingRecord.employeeName,
+            pin: '',
+            role: 'พนักงาน',
+            email: '',
+            active: true,
+          }
+        : undefined);
+
+    if (!matchedEmp) {
+      setManualError('กรุณาเลือกพนักงาน');
+      return;
+    }
+    if (!manualDate) {
+      setManualError('กรุณาเลือกวันที่');
+      return;
+    }
+    if (manualType === 'work' && !manualCheckIn) {
+      setManualError('กรุณาระบุเวลาเข้างาน');
+      return;
+    }
+
+    const fullIn =
+      manualType === 'work'
+        ? toFullTimeString(manualCheckIn, editingRecord?.checkInTime)
+        : '-';
+    const fullOut =
+      manualType === 'work' && manualCheckOut
+        ? toFullTimeString(manualCheckOut, editingRecord?.checkOutTime)
+        : manualType === 'absent'
+          ? '-'
+          : '';
+
+    const noteText =
+      manualNote.trim() ||
+      (editingRecord
+        ? 'เจ้าของร้านแก้ไขเวลาทำงาน'
+        : 'เจ้าของร้านเพิ่มเวลาทำงานย้อนหลัง');
+
+    setShowAttendanceModal(false);
+
+    await onSaveManualAttendance({
+      editingRecordId: editingRecord?.id,
+      employee: matchedEmp,
+      date: manualDate,
+      recordType: manualType,
+      checkInTime: fullIn,
+      checkOutTime: fullOut,
+      lateStatus: manualPreview.statusLabel,
+      lateMinutes: manualPreview.lateMinutes,
+      totalHours: manualPreview.totalHours,
+      note: noteText,
+    });
   };
 
   return (
@@ -499,6 +669,15 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={openCreateAttendanceModal}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#8B6F4E] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#8B6F4E]" />
+              <span>เพิ่มเวลาทำงาน (ย้อนหลัง)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 if (!absentEmpId && settings.employees.length > 0) {
                   setAbsentEmpId(settings.employees[0].id);
@@ -580,6 +759,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   </th>
                   <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-center">
                     รูปถ่ายยืนยัน
+                  </th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-center">
+                    จัดการ
                   </th>
                 </tr>
               </thead>
@@ -670,6 +852,16 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                           </button>
                         )}
                       </div>
+                    </td>
+                    <td className="py-3 px-3.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditAttendanceModal(r)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D7CBB9] bg-white hover:bg-[#FAF7F2] text-[#5C4430] font-medium inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>แก้ไข</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -770,6 +962,225 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                   >
                     บันทึกขาดงาน
                   </button>
+                </div>
+              </>
+            )}
+          </form>
+        </div>
+      )}
+      {/* Add / Edit Attendance Modal (Owner Override for Forgotten Scans) */}
+      {showAttendanceModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2C221A]/50 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleManualAttendanceSubmit}
+            className="w-full sm:max-w-lg bg-white border border-[#E5DCCF] rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Clock className="w-5 h-5 text-[#8B6F4E]" />
+                <h3 className="text-base font-semibold text-[#2C221A]">
+                  {editingRecord
+                    ? 'แก้ไขเวลาเข้า-ออกงาน'
+                    : 'เพิ่มเวลาทำงาน (กรณีพนักงานลืมสแกน)'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAttendanceModal(false)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[#756556] hover:bg-[#FAF7F2]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {settings.employees.length === 0 && !editingRecord ? (
+              <p className="text-xs text-[#756556]">
+                ยังไม่มีรายชื่อพนักงาน กรุณาเพิ่มพนักงานในหน้าตั้งค่าร้านก่อน
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                      พนักงาน
+                    </label>
+                    <select
+                      value={manualEmpId}
+                      onChange={(e) => setManualEmpId(e.target.value)}
+                      disabled={Boolean(editingRecord)}
+                      required
+                      className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A] disabled:opacity-70"
+                    >
+                      <option value="">-- เลือกพนักงาน --</option>
+                      {settings.employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                      วันที่ทำงาน
+                    </label>
+                    <input
+                      type="date"
+                      value={manualDate}
+                      onChange={(e) => setManualDate(e.target.value)}
+                      required
+                      className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1.5">
+                    ประเภทบันทึก
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setManualType('work')}
+                      className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
+                        manualType === 'work'
+                          ? 'border-[#8B6F4E] bg-[#F5EFE6] text-[#2C221A]'
+                          : 'border-[#E5DCCF] bg-white text-[#756556]'
+                      }`}
+                    >
+                      บันทึกเวลาทำงานจริง
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManualType('absent')}
+                      className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-medium transition-colors ${
+                        manualType === 'absent'
+                          ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+                          : 'border-[#E5DCCF] bg-white text-[#756556]'
+                      }`}
+                    >
+                      เปลี่ยนเป็นขาดงาน (Absent)
+                    </button>
+                  </div>
+                </div>
+
+                {manualType === 'work' && (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                          เวลาเข้างานจริง
+                        </label>
+                        <input
+                          type="time"
+                          value={manualCheckIn}
+                          onChange={(e) => setManualCheckIn(e.target.value)}
+                          required
+                          className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-xs font-medium text-[#5C4430]">
+                            เวลาออกงานจริง (เว้นว่างได้ถ้ายังไม่เลิก)
+                          </label>
+                          {manualCheckOut && (
+                            <button
+                              type="button"
+                              onClick={() => setManualCheckOut('')}
+                              className="text-[11px] text-[#8B6F4E] hover:underline"
+                            >
+                              ล้างเวลาออก
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="time"
+                          value={manualCheckOut}
+                          onChange={(e) => setManualCheckOut(e.target.value)}
+                          className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        สถานะเข้างาน:{' '}
+                        <strong
+                          className={
+                            manualPreview.lateMinutes > 0
+                              ? 'text-[#B45309]'
+                              : 'text-[#15803D]'
+                          }
+                        >
+                          {manualPreview.statusLabel}
+                        </strong>
+                      </div>
+                      <div className="font-mono-tabular">
+                        ชั่วโมงทำงานรวม:{' '}
+                        <strong className="text-[#2C221A]">
+                          {formatHoursLabel(manualPreview.totalHours)}
+                        </strong>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    หมายเหตุ (เช่น ลืมสแกนเข้า-ออกงาน)
+                  </label>
+                  <input
+                    type="text"
+                    value={manualNote}
+                    onChange={(e) => setManualNote(e.target.value)}
+                    placeholder="เช่น พนักงานลืมสแกนออก เจ้าของร้านแก้ไขตามเวลาจริง"
+                    className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                  />
+                </div>
+
+                {manualError && (
+                  <p className="text-xs text-[#B91C1C]">{manualError}</p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  {editingRecord ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = editingRecord;
+                        setShowAttendanceModal(false);
+                        onDeleteAttendance(target);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ลบรายการ</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setShowAttendanceModal(false)}
+                      className="min-h-[44px] px-4 rounded-xl border border-[#D7CBB9] text-sm font-medium text-[#5C4430]"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-sm font-medium"
+                    >
+                      บันทึกเวลาตามจริง
+                    </button>
+                  </div>
                 </div>
               </>
             )}
