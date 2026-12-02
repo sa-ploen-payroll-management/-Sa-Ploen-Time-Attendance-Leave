@@ -3,6 +3,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   FileImage,
   Lock,
@@ -78,6 +79,16 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
   const [notifyByEmail, setNotifyByEmail] = useState(true);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [copiedNotice, setCopiedNotice] = useState(false);
+  const [lastSubmittedNotice, setLastSubmittedNotice] = useState<{
+    employeeName: string;
+    leaveType: LeaveType;
+    durationModeLabel: string;
+    dateRangeLabel: string;
+    timeRangeLabel: string;
+    amountLabel: string;
+    reason: string;
+  } | null>(null);
 
   const activeEmployees = useMemo(
     () => settings.employees.filter((e) => e.active),
@@ -202,6 +213,8 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
 
     setSubmitting(true);
     try {
+      const submittedReason = reason.trim();
+      const submittedName = selectedEmployee.name;
       await onSubmitLeave({
         employee: selectedEmployee,
         leaveType,
@@ -214,11 +227,25 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
         amountLabel: leaveMetrics.amountLabel,
         amountHours: leaveMetrics.amountHours,
         amountDays: leaveMetrics.amountDays,
-        reason: reason.trim(),
+        reason: submittedReason,
         evidenceDataUrl,
         evidenceBlob,
         notifyByEmail: notifyByEmail && isGoogleConnected && Boolean(settings.ownerEmail),
       });
+      if (!isGoogleConnected) {
+        setLastSubmittedNotice({
+          employeeName: submittedName,
+          leaveType,
+          durationModeLabel: leaveMetrics.durationModeLabel,
+          dateRangeLabel: leaveMetrics.dateRangeLabel,
+          timeRangeLabel: leaveMetrics.timeRangeLabel,
+          amountLabel: leaveMetrics.amountLabel,
+          reason: submittedReason,
+        });
+        setCopiedNotice(false);
+      } else {
+        setLastSubmittedNotice(null);
+      }
       setReason('');
       setEvidenceDataUrl('');
       setEvidenceBlob(null);
@@ -565,6 +592,66 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
           <Send className="w-4 h-4" />
           <span>{submitting ? 'กำลังส่งคำขอ...' : 'ส่งคำขอแจ้งลางาน'}</span>
         </button>
+
+        {lastSubmittedNotice && (
+          <div className="p-4 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] space-y-3 text-xs text-[#166534]">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#15803D]" />
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  ส่งคำขอ{lastSubmittedNotice.leaveType}ของ {lastSubmittedNotice.employeeName} เข้าแดชบอร์ดเจ้าของร้านแล้ว
+                </p>
+                <p className="text-[#15803D]/90 leading-relaxed">
+                  เนื่องจากเครื่องพนักงานไม่ได้เชื่อมต่อบัญชี Gmail ของเจ้าของร้าน ระบบจึงบันทึกคำขอเข้าแดชบอร์ดแบบ Real-time ทันที (หากต้องการส่งแจ้งเตือนเจ้าของร้านเพิ่มเติม กดด้านล่างได้เลย):
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = [
+                    `[แจ้งขอลางาน · สระเพลิน]`,
+                    `พนักงาน: ${lastSubmittedNotice.employeeName}`,
+                    `ประเภท: ${lastSubmittedNotice.leaveType} (${lastSubmittedNotice.durationModeLabel})`,
+                    `วันที่: ${lastSubmittedNotice.dateRangeLabel} (${lastSubmittedNotice.timeRangeLabel})`,
+                    `จำนวน: ${lastSubmittedNotice.amountLabel}`,
+                    `เหตุผล: ${lastSubmittedNotice.reason}`,
+                    `กรุณาตรวจสอบและอนุมัติในแดชบอร์ดร้านครับ/ค่ะ`,
+                  ].join('\n');
+                  await navigator.clipboard.writeText(text);
+                  setCopiedNotice(true);
+                  setTimeout(() => setCopiedNotice(false), 2500);
+                }}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-[#BBF7D0] text-[#166534] font-medium inline-flex items-center gap-1.5 hover:bg-[#DCFCE7]"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedNotice ? 'คัดลอกข้อความแล้ว' : 'คัดลอกข้อความส่ง LINE เจ้าของร้าน'}</span>
+              </button>
+              <a
+                href={`mailto:${encodeURIComponent(settings.ownerEmail || 'sa.ploen2026@gmail.com')}?subject=${encodeURIComponent(
+                  `[สระเพลิน] คำขอ${lastSubmittedNotice.leaveType}จาก ${lastSubmittedNotice.employeeName}`
+                )}&body=${encodeURIComponent(
+                  [
+                    `เรียนเจ้าของร้านสระเพลิน`,
+                    ``,
+                    `พนักงาน: ${lastSubmittedNotice.employeeName}`,
+                    `ประเภท: ${lastSubmittedNotice.leaveType} (${lastSubmittedNotice.durationModeLabel})`,
+                    `วันที่: ${lastSubmittedNotice.dateRangeLabel} (${lastSubmittedNotice.timeRangeLabel})`,
+                    `จำนวน: ${lastSubmittedNotice.amountLabel}`,
+                    `เหตุผล: ${lastSubmittedNotice.reason}`,
+                    ``,
+                    `กรุณาเข้าตรวจสอบและอนุมัติในแดชบอร์ดร้านสระเพลิน`,
+                  ].join('\n')
+                )}`}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#15803D] text-white font-medium inline-flex items-center gap-1.5 hover:bg-[#166534]"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>ส่งผ่านแอปอีเมลในมือถือ</span>
+              </a>
+            </div>
+          </div>
+        )}
       </form>
 
       {/* Right: Employee Leave History */}

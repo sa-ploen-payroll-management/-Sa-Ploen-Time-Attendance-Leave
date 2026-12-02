@@ -145,6 +145,8 @@ export default function App() {
   const publicStoreRef = useRef<PublicStorePayload | null>(null);
   const lastSyncedAttSigRef = useRef<string>('');
   const lastSyncedLeaveSigRef = useRef<string>('');
+  const sessionStartMsRef = useRef<number>(Date.now());
+  const notifiedPendingLeaveIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (isNonOwnerGoogleSignedIn) {
@@ -306,10 +308,46 @@ export default function App() {
       } catch {
         // Silent background mirror retry on next change or manual sync
       }
+
+      // Send email alert to owner for brand-new mobile pending leaves created during this active owner session
+      if (settings.ownerEmail) {
+        for (const lv of leaves) {
+          if (lv.status !== 'รออนุมัติ' || notifiedPendingLeaveIdsRef.current.has(lv.id)) {
+            continue;
+          }
+          const tsMatch = lv.id.match(/^lv_(\d+)$/);
+          const createdMs = tsMatch ? Number(tsMatch[1]) : 0;
+          if (createdMs < sessionStartMsRef.current) {
+            continue;
+          }
+          notifiedPendingLeaveIdsRef.current.add(lv.id);
+          try {
+            await sendGmailNotification(token, {
+              to: settings.ownerEmail,
+              subject: `[สระเพลิน] คำขอ${lv.leaveType}ใหม่จาก ${lv.employeeName}`,
+              bodyText: [
+                `เรียนเจ้าของร้านสระเพลิน`,
+                ``,
+                `มีคำขอแจ้งลางานใหม่ส่งเข้ามาจากมือถือพนักงาน:`,
+                `- พนักงาน: ${lv.employeeName}`,
+                `- ประเภทการลา: ${lv.leaveType} (${lv.durationModeLabel} · ${lv.amountLabel})`,
+                `- วันที่: ${lv.dateRangeLabel}`,
+                `- ช่วงเวลา: ${lv.timeRangeLabel}`,
+                `- เหตุผล: ${lv.reason}`,
+                ``,
+                `กรุณาเข้าตรวจสอบและอนุมัติในแดชบอร์ดร้านสระเพลิน`,
+              ].join('\n'),
+            });
+            showToast('success', `มีคำขอ${lv.leaveType}ใหม่จาก ${lv.employeeName} (ส่งแจ้งเตือนเข้าเมลเจ้าของร้านแล้ว)`);
+          } catch {
+            // Non-fatal if Gmail quota/network fails
+          }
+        }
+      }
     }, 1500);
 
     return () => clearTimeout(timer);
-  }, [isGoogleConnected, isVerifiedOwnerSession, settings.spreadsheetId, attendance, leaves]);
+  }, [isGoogleConnected, isVerifiedOwnerSession, settings.spreadsheetId, settings.ownerEmail, attendance, leaves, showToast]);
 
   const ensureSheetReady = async (
     token: string
@@ -906,6 +944,7 @@ export default function App() {
             finalEvidenceUrl = uploaded.webViewLink;
           }
           const { item, next } = saveLocalLeave(finalEvidenceUrl);
+          notifiedPendingLeaveIdsRef.current.add(item.id);
           await createLeaveInFirestore(item);
           await writeLeaveRequestsToSheet(token, spreadsheetId, next);
 
