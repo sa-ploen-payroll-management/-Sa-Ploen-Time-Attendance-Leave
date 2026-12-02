@@ -1726,7 +1726,6 @@ export default function App() {
         {activeTab === 'leave' && (
           <LeaveRequestView
             settings={settings}
-            leaves={leaves}
             isGoogleConnected={isGoogleConnected}
             onSubmitLeave={handleSubmitLeave}
             onViewPhoto={(url, title) => setPhotoModal({ url, title })}

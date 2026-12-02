@@ -1,9 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  CalendarDays,
-  CheckCircle2,
   Clock,
-  Copy,
   Eye,
   FileImage,
   Lock,
@@ -16,7 +13,6 @@ import {
   Employee,
   HalfDayPeriod,
   LeaveDurationMode,
-  LeaveRequest,
   LeaveType,
   StoreSettings,
 } from '../types/app';
@@ -28,7 +24,6 @@ import {
 
 interface LeaveRequestViewProps {
   settings: StoreSettings;
-  leaves: LeaveRequest[];
   isGoogleConnected: boolean;
   onSubmitLeave: (payload: {
     employee: Employee;
@@ -54,7 +49,6 @@ const LEAVE_TYPES: LeaveType[] = ['ลากิจ', 'ลาป่วย', 'ล�
 
 export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
   settings,
-  leaves,
   isGoogleConnected,
   onSubmitLeave,
   onViewPhoto,
@@ -79,16 +73,6 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
   const [notifyByEmail, setNotifyByEmail] = useState(true);
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [copiedNotice, setCopiedNotice] = useState(false);
-  const [lastSubmittedNotice, setLastSubmittedNotice] = useState<{
-    employeeName: string;
-    leaveType: LeaveType;
-    durationModeLabel: string;
-    dateRangeLabel: string;
-    timeRangeLabel: string;
-    amountLabel: string;
-    reason: string;
-  } | null>(null);
 
   const activeEmployees = useMemo(
     () => settings.employees.filter((e) => e.active),
@@ -187,13 +171,6 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const myLeaves = useMemo(() => {
-    if (!selectedEmployee || !isPinVerified) return [];
-    return leaves
-      .filter((l) => l.employeeId === selectedEmployee.id)
-      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
-  }, [leaves, selectedEmployee, isPinVerified]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -213,8 +190,6 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
 
     setSubmitting(true);
     try {
-      const submittedReason = reason.trim();
-      const submittedName = selectedEmployee.name;
       await onSubmitLeave({
         employee: selectedEmployee,
         leaveType,
@@ -227,25 +202,11 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
         amountLabel: leaveMetrics.amountLabel,
         amountHours: leaveMetrics.amountHours,
         amountDays: leaveMetrics.amountDays,
-        reason: submittedReason,
+        reason: reason.trim(),
         evidenceDataUrl,
         evidenceBlob,
         notifyByEmail: notifyByEmail && isGoogleConnected && Boolean(settings.ownerEmail),
       });
-      if (!isGoogleConnected) {
-        setLastSubmittedNotice({
-          employeeName: submittedName,
-          leaveType,
-          durationModeLabel: leaveMetrics.durationModeLabel,
-          dateRangeLabel: leaveMetrics.dateRangeLabel,
-          timeRangeLabel: leaveMetrics.timeRangeLabel,
-          amountLabel: leaveMetrics.amountLabel,
-          reason: submittedReason,
-        });
-        setCopiedNotice(false);
-      } else {
-        setLastSubmittedNotice(null);
-      }
       setReason('');
       setEvidenceDataUrl('');
       setEvidenceBlob(null);
@@ -258,11 +219,11 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Leave Application Form */}
+    <div className="max-w-2xl mx-auto">
+      {/* Leave Application Form */}
       <form
         onSubmit={handleSubmit}
-        className="lg:col-span-7 bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-5"
+        className="bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-5"
       >
         <div>
           <h2 className="text-lg font-semibold text-[#2C221A]">แบบฟอร์มแจ้งลางาน</h2>
@@ -593,149 +554,7 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
           <span>{submitting ? 'กำลังส่งคำขอ...' : 'ส่งคำขอแจ้งลางาน'}</span>
         </button>
 
-        {lastSubmittedNotice && (
-          <div className="p-4 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] space-y-3 text-xs text-[#166534]">
-            <div className="flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#15803D]" />
-              <div className="space-y-1">
-                <p className="font-semibold">
-                  ส่งคำขอ{lastSubmittedNotice.leaveType}ของ {lastSubmittedNotice.employeeName} เข้าแดชบอร์ดเจ้าของร้านแล้ว
-                </p>
-                <p className="text-[#15803D]/90 leading-relaxed">
-                  เนื่องจากเครื่องพนักงานไม่ได้เชื่อมต่อบัญชี Gmail ของเจ้าของร้าน ระบบจึงบันทึกคำขอเข้าแดชบอร์ดแบบ Real-time ทันที (หากต้องการส่งแจ้งเตือนเจ้าของร้านเพิ่มเติม กดด้านล่างได้เลย):
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const text = [
-                    `[แจ้งขอลางาน · สระเพลิน]`,
-                    `พนักงาน: ${lastSubmittedNotice.employeeName}`,
-                    `ประเภท: ${lastSubmittedNotice.leaveType} (${lastSubmittedNotice.durationModeLabel})`,
-                    `วันที่: ${lastSubmittedNotice.dateRangeLabel} (${lastSubmittedNotice.timeRangeLabel})`,
-                    `จำนวน: ${lastSubmittedNotice.amountLabel}`,
-                    `เหตุผล: ${lastSubmittedNotice.reason}`,
-                    `กรุณาตรวจสอบและอนุมัติในแดชบอร์ดร้านครับ/ค่ะ`,
-                  ].join('\n');
-                  await navigator.clipboard.writeText(text);
-                  setCopiedNotice(true);
-                  setTimeout(() => setCopiedNotice(false), 2500);
-                }}
-                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-[#BBF7D0] text-[#166534] font-medium inline-flex items-center gap-1.5 hover:bg-[#DCFCE7]"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>{copiedNotice ? 'คัดลอกข้อความแล้ว' : 'คัดลอกข้อความส่ง LINE เจ้าของร้าน'}</span>
-              </button>
-              <a
-                href={`mailto:${encodeURIComponent(settings.ownerEmail || 'sa.ploen2026@gmail.com')}?subject=${encodeURIComponent(
-                  `[สระเพลิน] คำขอ${lastSubmittedNotice.leaveType}จาก ${lastSubmittedNotice.employeeName}`
-                )}&body=${encodeURIComponent(
-                  [
-                    `เรียนเจ้าของร้านสระเพลิน`,
-                    ``,
-                    `พนักงาน: ${lastSubmittedNotice.employeeName}`,
-                    `ประเภท: ${lastSubmittedNotice.leaveType} (${lastSubmittedNotice.durationModeLabel})`,
-                    `วันที่: ${lastSubmittedNotice.dateRangeLabel} (${lastSubmittedNotice.timeRangeLabel})`,
-                    `จำนวน: ${lastSubmittedNotice.amountLabel}`,
-                    `เหตุผล: ${lastSubmittedNotice.reason}`,
-                    ``,
-                    `กรุณาเข้าตรวจสอบและอนุมัติในแดชบอร์ดร้านสระเพลิน`,
-                  ].join('\n')
-                )}`}
-                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#15803D] text-white font-medium inline-flex items-center gap-1.5 hover:bg-[#166534]"
-              >
-                <Mail className="w-3.5 h-3.5" />
-                <span>ส่งผ่านแอปอีเมลในมือถือ</span>
-              </a>
-            </div>
-          </div>
-        )}
       </form>
-
-      {/* Right: Employee Leave History */}
-      <section className="lg:col-span-5 bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-[#2C221A]">ประวัติการลาของฉัน</h2>
-            <p className="text-xs text-[#756556] mt-0.5">
-              แสดงเฉพาะรายการของพนักงานที่กรอกรหัส PIN ยืนยันแล้ว
-            </p>
-          </div>
-          <CalendarDays className="w-5 h-5 text-[#8B6F4E]" />
-        </div>
-
-        {!isPinVerified || !selectedEmployee ? (
-          <div className="p-6 rounded-xl bg-[#FAF7F2] border border-dashed border-[#D7CBB9] text-center space-y-2">
-            <p className="text-sm font-medium text-[#2C221A]">กรุณายืนยันรหัส PIN 4 หลักของตัวเอง</p>
-            <p className="text-xs text-[#756556]">
-              เลือกชื่อและกรอกรหัส PIN ด้านซ้ายเพื่อแจ้งลางานและดูสถานะคำขอของคุณ
-            </p>
-          </div>
-        ) : myLeaves.length === 0 ? (
-          <div className="p-6 rounded-xl bg-[#FAF7F2] border border-dashed border-[#D7CBB9] text-center">
-            <p className="text-sm font-medium text-[#2C221A]">ยังไม่มีประวัติคำขอลา</p>
-            <p className="text-xs text-[#756556] mt-1">
-              เมื่อคุณส่งคำขอแจ้งลางาน รายการและสถานะการอนุมัติจะแสดงที่นี่
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-[#F3ECE2] border border-[#E5DCCF] rounded-xl overflow-hidden">
-            {myLeaves.map((lv) => (
-              <div key={lv.id} className="p-4 bg-white space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-semibold text-[#2C221A]">
-                      {lv.leaveType} · {lv.durationModeLabel}
-                    </div>
-                    <div className="text-xs text-[#756556] mt-0.5">
-                      {lv.dateRangeLabel} · {lv.timeRangeLabel}
-                    </div>
-                  </div>
-                  <span
-                    className={`text-xs font-semibold whitespace-nowrap ${
-                      lv.status === 'อนุมัติแล้ว'
-                        ? 'text-[#15803D]'
-                        : lv.status === 'ไม่อนุมัติ'
-                          ? 'text-[#B91C1C]'
-                          : 'text-[#B45309]'
-                    }`}
-                  >
-                    {lv.status === 'อนุมัติแล้ว' && (
-                      <CheckCircle2 className="w-3.5 h-3.5 inline mr-1 -mt-0.5" />
-                    )}
-                    {lv.status}
-                  </span>
-                </div>
-
-                <div className="text-xs text-[#5C4430]">
-                  จำนวน: <span className="font-mono-tabular font-medium">{lv.amountLabel}</span> ·
-                  เหตุผล: {lv.reason}
-                </div>
-
-                {lv.reviewerNote && (
-                  <div className="text-xs text-[#756556]">หมายเหตุเจ้าของร้าน: {lv.reviewerNote}</div>
-                )}
-
-                <div className="flex items-center justify-between text-[11px] text-[#8E7F70] pt-1">
-                  <span className="font-mono-tabular">ส่งเมื่อ {lv.submittedAt}</span>
-                  {lv.evidenceUrl && (
-                    <button
-                      type="button"
-                      onClick={() => onViewPhoto(lv.evidenceUrl, `หลักฐานการลา - ${lv.employeeName}`)}
-                      className="text-[#8B6F4E] hover:underline inline-flex items-center gap-1 font-medium"
-                    >
-                      <Eye className="w-3 h-3" />
-                      <span>ดูหลักฐาน</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
     </div>
   );
 };
