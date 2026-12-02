@@ -1,0 +1,781 @@
+import React, { useMemo, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileSpreadsheet,
+  Lock,
+  ShieldAlert,
+  UserX,
+  X,
+} from 'lucide-react';
+import {
+  AttendanceRecord,
+  Employee,
+  LeaveRequest,
+  StoreSettings,
+} from '../types/app';
+import {
+  exportAttendanceCsv,
+  exportAttendanceExcel,
+  exportLeaveCsv,
+  formatHoursLabel,
+  formatThaiDateFromKey,
+  getLocalDateKey,
+  getLocalMonthKey,
+} from '../utils/geoAndTime';
+import { AdminPinGate } from './AdminPinGate';
+
+interface AdminDashboardViewProps {
+  settings: StoreSettings;
+  attendance: AttendanceRecord[];
+  leaves: LeaveRequest[];
+  isAdminUnlocked: boolean;
+  googleUser: User | null;
+  isGoogleConnected: boolean;
+  onUnlockAdmin: () => void;
+  onLockAdmin: () => void;
+  onGoogleSignIn: () => Promise<void>;
+  onSetupOrSyncSheet: (direction: 'auto' | 'pull' | 'push') => Promise<void>;
+  onReviewLeave: (
+    leave: LeaveRequest,
+    decision: 'อนุมัติแล้ว' | 'ไม่อนุมัติ',
+    reviewerNote: string
+  ) => Promise<void>;
+  onMarkAbsent: (employee: Employee, date: string, note: string) => Promise<void>;
+  onViewPhoto: (url: string, title: string) => void;
+}
+
+export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
+  settings,
+  attendance,
+  leaves,
+  isAdminUnlocked,
+  googleUser,
+  isGoogleConnected,
+  onUnlockAdmin,
+  onLockAdmin,
+  onGoogleSignIn,
+  onSetupOrSyncSheet,
+  onReviewLeave,
+  onMarkAbsent,
+  onViewPhoto,
+}) => {
+  const [periodMode, setPeriodMode] = useState<'daily' | 'monthly'>('daily');
+  const [selectedDate, setSelectedDate] = useState(() => getLocalDateKey());
+  const [selectedMonth, setSelectedMonth] = useState(() => getLocalMonthKey());
+  const [employeeFilter, setEmployeeFilter] = useState('all');
+
+  const [showAbsentModal, setShowAbsentModal] = useState(false);
+  const [absentEmpId, setAbsentEmpId] = useState('');
+  const [absentDate, setAbsentDate] = useState(() => getLocalDateKey());
+  const [absentNote, setAbsentNote] = useState('ไม่มาทำงานโดยไม่แจ้งล่วงหน้า');
+
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const filteredAttendance = useMemo(() => {
+    return attendance
+      .filter((r) => {
+        const matchPeriod =
+          periodMode === 'daily'
+            ? r.date === selectedDate
+            : r.date.startsWith(selectedMonth);
+        const matchEmp =
+          employeeFilter === 'all' ? true : r.employeeId === employeeFilter;
+        return matchPeriod && matchEmp;
+      })
+      .sort((a, b) => `${b.date}${b.checkInTime}`.localeCompare(`${a.date}${a.checkInTime}`));
+  }, [attendance, periodMode, selectedDate, selectedMonth, employeeFilter]);
+
+  const filteredLeaves = useMemo(() => {
+    return leaves.filter((l) => {
+      const dateStr = l.startDate || l.submittedAt.slice(0, 10);
+      const matchPeriod =
+        periodMode === 'daily'
+          ? dateStr === selectedDate || l.submittedAt.startsWith(selectedDate)
+          : dateStr.startsWith(selectedMonth) || l.submittedAt.startsWith(selectedMonth);
+      const matchEmp =
+        employeeFilter === 'all' ? true : l.employeeId === employeeFilter;
+      return matchPeriod && matchEmp;
+    });
+  }, [leaves, periodMode, selectedDate, selectedMonth, employeeFilter]);
+
+  const pendingLeaves = useMemo(
+    () =>
+      leaves
+        .filter((l) => l.status === 'รออนุมัติ')
+        .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+    [leaves]
+  );
+
+  const stats = useMemo(() => {
+    let normalCount = 0;
+    let lateCount = 0;
+    let totalLateMinutes = 0;
+    let absentCount = 0;
+    let totalWorkHours = 0;
+
+    for (const r of filteredAttendance) {
+      if (r.recordType === 'absent') {
+        absentCount += 1;
+      } else {
+        if (r.lateMinutes > 0) {
+          lateCount += 1;
+          totalLateMinutes += r.lateMinutes;
+        } else {
+          normalCount += 1;
+        }
+        if (r.totalHours !== null) {
+          totalWorkHours += r.totalHours;
+        }
+      }
+    }
+
+    const leaveByType = {
+      ลากิจ: { days: 0, hours: 0 },
+      ลาป่วย: { days: 0, hours: 0 },
+      ลาพักร้อน: { days: 0, hours: 0 },
+    };
+
+    for (const l of filteredLeaves) {
+      if (l.status === 'อนุมัติแล้ว') {
+        leaveByType[l.leaveType].days += l.amountDays;
+        leaveByType[l.leaveType].hours += l.amountHours;
+      }
+    }
+
+    return {
+      normalCount,
+      lateCount,
+      totalLateMinutes,
+      absentCount,
+      totalWorkHours: Math.round(totalWorkHours * 100) / 100,
+      leaveByType,
+    };
+  }, [filteredAttendance, filteredLeaves]);
+
+  // Owner-only restriction: if signed in with Google, email must match ownerEmail
+  const isOwnerEmailMismatch =
+    Boolean(googleUser?.email) &&
+    Boolean(settings.ownerEmail) &&
+    googleUser!.email!.toLowerCase() !== settings.ownerEmail.toLowerCase();
+
+  if (isOwnerEmailMismatch) {
+    return (
+      <div className="max-w-md mx-auto bg-white border border-[#FECACA] rounded-2xl p-6 sm:p-8 space-y-4 text-center">
+        <div className="w-12 h-12 rounded-xl bg-[#FEF2F2] text-[#B91C1C] flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-semibold text-[#2C221A]">
+          สงวนสิทธิ์เฉพาะเจ้าของร้านเท่านั้น
+        </h2>
+        <p className="text-xs text-[#756556] leading-relaxed">
+          บัญชี Google ปัจจุบัน ({googleUser?.email}) ไม่ใช่บัญชีเจ้าของร้าน (
+          {settings.ownerEmail}) จึงไม่สามารถเข้าดูหน้าแดชบอร์ดได้
+        </p>
+      </div>
+    );
+  }
+
+  if (!isAdminUnlocked) {
+    return (
+      <AdminPinGate
+        expectedPin={settings.adminPin}
+        sectionLabel="แดชบอร์ดเจ้าของร้าน (เฉพาะเจ้าของร้านเท่านั้น)"
+        onUnlock={onUnlockAdmin}
+      />
+    );
+  }
+
+  const sheetUrl = settings.spreadsheetId
+    ? `https://docs.google.com/spreadsheets/d/${settings.spreadsheetId}/edit`
+    : '';
+
+  const handleCopySheetLink = async () => {
+    if (!sheetUrl) return;
+    await navigator.clipboard.writeText(sheetUrl);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2500);
+  };
+
+  const handleAbsentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const emp = settings.employees.find((item) => item.id === absentEmpId);
+    if (!emp) return;
+    setShowAbsentModal(false);
+    await onMarkAbsent(emp, absentDate, absentNote.trim() || 'ขาดงาน');
+    setAbsentNote('ไม่มาทำงานโดยไม่แจ้งล่วงหน้า');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Toolbar */}
+      <section className="bg-white border border-[#E5DCCF] rounded-2xl p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-[#2C221A]">
+              แดชบอร์ดเจ้าของร้าน (Owner Only)
+            </h2>
+            <p className="text-xs text-[#756556] mt-0.5">
+              ตรวจสอบบันทึกเข้า-ออกงาน รูปถ่ายยืนยันตัวตน อนุมัติใบลา และส่งออกข้อมูล
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Daily / Monthly Segmented Control */}
+            <div className="flex items-center p-1 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF]">
+              <button
+                type="button"
+                onClick={() => setPeriodMode('daily')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  periodMode === 'daily'
+                    ? 'bg-[#8B6F4E] text-white'
+                    : 'text-[#5C4430] hover:bg-[#F3ECE2]'
+                }`}
+              >
+                รายวัน
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodMode('monthly')}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  periodMode === 'monthly'
+                    ? 'bg-[#8B6F4E] text-white'
+                    : 'text-[#5C4430] hover:bg-[#F3ECE2]'
+                }`}
+              >
+                รายเดือน
+              </button>
+            </div>
+
+            {periodMode === 'daily' ? (
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs font-mono-tabular text-[#2C221A]"
+              />
+            ) : (
+              <input
+                type="month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs font-mono-tabular text-[#2C221A]"
+              />
+            )}
+
+            <select
+              value={employeeFilter}
+              onChange={(e) => setEmployeeFilter(e.target.value)}
+              className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs text-[#2C221A]"
+            >
+              <option value="all">พนักงานทุกคน</option>
+              {settings.employees.map((emp) => (
+                <option key={emp.id} value={emp.id}>
+                  {emp.name}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={onLockAdmin}
+              className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D7CBB9] text-xs font-medium text-[#756556] hover:bg-[#FAF7F2] inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>ล็อกหน้าจอ</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Google Sheet Quick Link Bar */}
+        <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {sheetUrl ? (
+            <>
+              <div className="text-xs text-[#5C4430] min-w-0">
+                <span className="font-semibold text-[#2C221A]">ลิงก์ Google Sheet (3 แท็บ): </span>
+                <a
+                  href={sheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#8B6F4E] underline break-all font-mono-tabular"
+                >
+                  {sheetUrl}
+                </a>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCopySheetLink}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D7CBB9] bg-white hover:bg-[#F3ECE2] text-xs font-medium text-[#5C4430] inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedLink ? 'คัดลอกแล้ว' : 'คัดลอกลิงก์'}</span>
+                </button>
+                <a
+                  href={sheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <span>เปิด Google Sheet</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-xs text-[#5C4430]">
+                ยังไม่ได้สร้างไฟล์ Google Sheet ในบัญชี Google ของร้าน
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  isGoogleConnected ? onSetupOrSyncSheet('auto') : onGoogleSignIn()
+                }
+                className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-xs font-medium whitespace-nowrap"
+              >
+                {isGoogleConnected
+                  ? 'สร้าง Google Sheet 3 แท็บและรับลิงก์'
+                  : 'Sign in with Google เพื่อสร้าง Sheet'}
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Summary Stats Grid */}
+      <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
+        <div className="bg-white border border-[#E5DCCF] rounded-2xl p-4">
+          <p className="text-xs text-[#756556]">เข้างานปกติ</p>
+          <p className="text-2xl font-semibold text-[#15803D] font-mono-tabular mt-1">
+            {stats.normalCount} <span className="text-xs font-normal text-[#756556]">ครั้ง</span>
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5DCCF] rounded-2xl p-4">
+          <p className="text-xs text-[#756556]">มาสาย</p>
+          <p className="text-2xl font-semibold text-[#B45309] font-mono-tabular mt-1">
+            {stats.lateCount} <span className="text-xs font-normal text-[#756556]">ครั้ง</span>
+          </p>
+          <p className="text-[11px] text-[#756556] font-mono-tabular mt-0.5">
+            รวม {stats.totalLateMinutes} นาที
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5DCCF] rounded-2xl p-4">
+          <p className="text-xs text-[#756556]">ขาดงาน</p>
+          <p className="text-2xl font-semibold text-[#B91C1C] font-mono-tabular mt-1">
+            {stats.absentCount} <span className="text-xs font-normal text-[#756556]">ครั้ง</span>
+          </p>
+        </div>
+
+        <div className="bg-white border border-[#E5DCCF] rounded-2xl p-4">
+          <p className="text-xs text-[#756556]">ชั่วโมงทำงานรวม</p>
+          <p className="text-2xl font-semibold text-[#2C221A] font-mono-tabular mt-1">
+            {stats.totalWorkHours.toFixed(1)} <span className="text-xs font-normal text-[#756556]">ชม.</span>
+          </p>
+        </div>
+
+        <div className="col-span-2 lg:col-span-1 bg-white border border-[#E5DCCF] rounded-2xl p-4">
+          <p className="text-xs text-[#756556]">ยอดลาอนุมัติ (วัน/ชม.)</p>
+          <div className="text-xs text-[#2C221A] font-mono-tabular mt-1.5 space-y-0.5">
+            <div>ลากิจ: {stats.leaveByType.ลากิจ.days} วัน ({stats.leaveByType.ลากิจ.hours} ชม.)</div>
+            <div>ลาป่วย: {stats.leaveByType.ลาป่วย.days} วัน ({stats.leaveByType.ลาป่วย.hours} ชม.)</div>
+            <div>พักร้อน: {stats.leaveByType.ลาพักร้อน.days} วัน ({stats.leaveByType.ลาพักร้อน.hours} ชม.)</div>
+          </div>
+        </div>
+      </section>
+
+      {/* Pending Leave Requests */}
+      <section className="bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold text-[#2C221A]">
+              คำขอลาที่รออนุมัติ ({pendingLeaves.length})
+            </h3>
+            <p className="text-xs text-[#756556] mt-0.5">
+              กดอนุมัติหรือไม่อนุมัติเพื่ออัปเดตสถานะลงในแท็บ Leave_Requests
+            </p>
+          </div>
+        </div>
+
+        {pendingLeaves.length === 0 ? (
+          <div className="p-5 rounded-xl bg-[#FAF7F2] border border-dashed border-[#D7CBB9] text-center text-xs text-[#756556]">
+            ไม่มีคำขอลาที่รอการอนุมัติในขณะนี้
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F3ECE2] border border-[#E5DCCF] rounded-xl overflow-hidden">
+            {pendingLeaves.map((lv) => (
+              <div
+                key={lv.id}
+                className="p-4 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#2C221A]">
+                    <span>{lv.employeeName}</span>
+                    <span className="text-[#8B6F4E]">·</span>
+                    <span>{lv.leaveType}</span>
+                    <span className="text-[#8B6F4E]">·</span>
+                    <span className="font-mono-tabular text-xs font-medium text-[#5C4430]">
+                      {lv.durationModeLabel} ({lv.amountLabel})
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#756556]">
+                    วันที่ลา: {lv.dateRangeLabel} · ช่วงเวลา: {lv.timeRangeLabel}
+                  </div>
+                  <div className="text-xs text-[#5C4430]">เหตุผล: {lv.reason}</div>
+                  {lv.evidenceUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onViewPhoto(lv.evidenceUrl, `หลักฐานการลา - ${lv.employeeName}`)
+                      }
+                      className="text-xs text-[#8B6F4E] hover:underline inline-flex items-center gap-1 pt-0.5"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>เปิดดูรูปถ่ายหลักฐาน</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    placeholder="หมายเหตุ (ไม่บังคับ)"
+                    value={reviewNotes[lv.id] || ''}
+                    onChange={(e) =>
+                      setReviewNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
+                    }
+                    className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs text-[#2C221A]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReviewLeave(lv, 'อนุมัติแล้ว', reviewNotes[lv.id] || '')
+                    }
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>อนุมัติ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReviewLeave(lv, 'ไม่อนุมัติ', reviewNotes[lv.id] || '')
+                    }
+                    className="min-h-[40px] px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>ไม่อนุมัติ</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Attendance Log + Export + Mark Absent */}
+      <section className="bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-[#2C221A]">
+              บันทึกเวลาเข้า-ออกงาน ({filteredAttendance.length})
+            </h3>
+            <p className="text-xs text-[#756556] mt-0.5">
+              ช่วงข้อมูล:{' '}
+              {periodMode === 'daily'
+                ? formatThaiDateFromKey(selectedDate)
+                : `เดือน ${selectedMonth}`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!absentEmpId && settings.employees.length > 0) {
+                  setAbsentEmpId(settings.employees[0].id);
+                }
+                setAbsentDate(periodMode === 'daily' ? selectedDate : getLocalDateKey());
+                setShowAbsentModal(true);
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <UserX className="w-3.5 h-3.5" />
+              <span>บันทึกขาดงาน (Absent)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportAttendanceCsv(
+                  filteredAttendance,
+                  `saploen-attendance-${periodMode === 'daily' ? selectedDate : selectedMonth}`
+                )
+              }
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportAttendanceExcel(
+                  filteredAttendance,
+                  `saploen-attendance-${periodMode === 'daily' ? selectedDate : selectedMonth}`
+                )
+              }
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Export Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportLeaveCsv(
+                  filteredLeaves,
+                  `saploen-leaves-${periodMode === 'daily' ? selectedDate : selectedMonth}`
+                )
+              }
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D7CBB9] bg-white hover:bg-[#FAF7F2] text-[#5C4430] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export ใบลา CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {filteredAttendance.length === 0 ? (
+          <div className="p-8 rounded-xl bg-[#FAF7F2] border border-dashed border-[#D7CBB9] text-center space-y-1">
+            <p className="text-sm font-medium text-[#2C221A]">
+              ไม่พบบันทึกการลงเวลาในช่วงที่เลือก
+            </p>
+            <p className="text-xs text-[#756556]">
+              เมื่อพนักงานกดเข้า-ออกงาน หรือมีการบันทึกขาดงาน ข้อมูลจะแสดงในตารางนี้
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-[#E5DCCF] rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#FAF7F2] border-b border-[#E5DCCF] text-[#5C4430]">
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">วันที่</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">พนักงาน</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">เข้างาน / พิกัด</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">สถานะ</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">ออกงาน / พิกัด</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-right">
+                    ชั่วโมงรวม
+                  </th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-center">
+                    รูปถ่ายยืนยัน
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F3ECE2] bg-white">
+                {filteredAttendance.map((r) => (
+                  <tr key={r.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
+                    <td className="py-3 px-3.5 font-mono-tabular whitespace-nowrap text-[#2C221A]">
+                      {r.date}
+                    </td>
+                    <td className="py-3 px-3.5 font-medium text-[#2C221A] whitespace-nowrap">
+                      {r.employeeName}
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <div className="font-mono-tabular font-medium text-[#2C221A]">
+                        {r.checkInTime}
+                      </div>
+                      {r.recordType === 'work' && (
+                        <div className="text-[11px] text-[#756556] font-mono-tabular">
+                          {r.checkInCoords}
+                          {r.checkInDistance !== null ? ` (${r.checkInDistance} ม.)` : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <span
+                        className={`font-semibold ${
+                          r.recordType === 'absent'
+                            ? 'text-[#B91C1C]'
+                            : r.lateMinutes > 0
+                              ? 'text-[#B45309]'
+                              : 'text-[#15803D]'
+                        }`}
+                      >
+                        {r.lateStatus}
+                      </span>
+                      {r.note && (
+                        <div className="text-[11px] text-[#756556] max-w-[160px] truncate">
+                          {r.note}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <div className="font-mono-tabular font-medium text-[#2C221A]">
+                        {r.checkOutTime || '-'}
+                      </div>
+                      {r.checkOutCoords && (
+                        <div className="text-[11px] text-[#756556] font-mono-tabular">
+                          {r.checkOutCoords}
+                          {r.checkOutDistance !== null ? ` (${r.checkOutDistance} ม.)` : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 text-right font-mono-tabular font-medium text-[#2C221A] whitespace-nowrap">
+                      {formatHoursLabel(r.totalHours)}
+                    </td>
+                    <td className="py-3 px-3.5 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        {r.checkInPhotoUrl ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onViewPhoto(
+                                r.checkInPhotoUrl,
+                                `รูปเข้างาน · ${r.employeeName} (${r.date})`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>เข้า</span>
+                          </button>
+                        ) : (
+                          <span className="text-[#A89A8B]">-</span>
+                        )}
+                        {r.checkOutPhotoUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onViewPhoto(
+                                r.checkOutPhotoUrl,
+                                `รูปออกงาน · ${r.employeeName} (${r.date})`
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>ออก</span>
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Mark Absent Modal */}
+      {showAbsentModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2C221A]/50 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleAbsentSubmit}
+            className="w-full sm:max-w-md bg-white border border-[#E5DCCF] rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="w-5 h-5 text-[#B91C1C]" />
+                <h3 className="text-base font-semibold text-[#2C221A]">
+                  บันทึกพนักงานขาดงาน (Absent)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAbsentModal(false)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[#756556] hover:bg-[#FAF7F2]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {settings.employees.length === 0 ? (
+              <p className="text-xs text-[#756556]">
+                ยังไม่มีรายชื่อพนักงาน กรุณาเพิ่มพนักงานในหน้าตั้งค่าก่อน
+              </p>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    เลือกพนักงาน
+                  </label>
+                  <select
+                    value={absentEmpId}
+                    onChange={(e) => setAbsentEmpId(e.target.value)}
+                    required
+                    className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                  >
+                    <option value="">-- เลือกพนักงาน --</option>
+                    {settings.employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    วันที่ขาดงาน
+                  </label>
+                  <input
+                    type="date"
+                    value={absentDate}
+                    onChange={(e) => setAbsentDate(e.target.value)}
+                    required
+                    className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    หมายเหตุ
+                  </label>
+                  <input
+                    type="text"
+                    value={absentNote}
+                    onChange={(e) => setAbsentNote(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                  />
+                </div>
+
+                <div className="flex gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAbsentModal(false)}
+                    className="flex-1 min-h-[44px] rounded-xl border border-[#D7CBB9] text-sm font-medium text-[#5C4430]"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 min-h-[44px] rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-medium"
+                  >
+                    บันทึกขาดงาน
+                  </button>
+                </div>
+              </>
+            )}
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

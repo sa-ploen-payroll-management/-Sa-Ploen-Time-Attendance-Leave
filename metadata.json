@@ -1,0 +1,6 @@
+{
+  "name": "สระเพลิน (Sa-Ploen) — Time Attendance & Leave",
+  "description": "ระบบลงเวลาเข้า-ออกงานด้วย GPS และถ่ายรูปยืนยันตัวตน พร้อมระบบแจ้งลางานสำหรับร้านสระเพลิน (Sa-Ploen) เชื่อมต่อ Google Sheets, Drive และ Gmail",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
