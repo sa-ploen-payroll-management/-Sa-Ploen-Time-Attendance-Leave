@@ -326,7 +326,7 @@ export async function stampSelfieFromVideo(params: {
   const { video, employeeName, actionLabel, distanceMeters, lat, lng } = params;
   const rawW = video.videoWidth || 720;
   const rawH = video.videoHeight || 960;
-  const maxWidth = 640;
+  const maxWidth = 540;
   const scale = rawW > maxWidth ? maxWidth / rawW : 1;
   const width = Math.round(rawW * scale);
   const height = Math.round(rawH * scale);
@@ -373,12 +373,12 @@ export async function stampSelfieFromVideo(params: {
   ctx.fillText(`เวลา: ${dateText}`, padX, height - barHeight + fontSizeLg + fontSizeSm * 2 + 28);
   ctx.fillText(distText, padX, height - barHeight + fontSizeLg + fontSizeSm * 3 + 38);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error('แปลงไฟล์รูปภาพไม่สำเร็จ'))),
       'image/jpeg',
-      0.72
+      0.68
     );
   });
 

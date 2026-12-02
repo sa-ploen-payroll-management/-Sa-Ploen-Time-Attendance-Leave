@@ -148,7 +148,7 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 720;
+        const maxDim = 640;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const scale = Math.min(maxDim / width, maxDim / height);
@@ -161,14 +161,14 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.72);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.68);
         setEvidenceDataUrl(compressedUrl);
         canvas.toBlob(
           (blob) => {
             if (blob) setEvidenceBlob(blob);
           },
           'image/jpeg',
-          0.72
+          0.68
         );
       };
       img.src = String(reader.result);
@@ -187,7 +187,7 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
     e.preventDefault();
     setFormError('');
 
-    if (!selectedEmployee || !isPinVerified || pinInput !== selectedEmployee.pin) {
+    if (!selectedEmployee || !isPinVerified || !(await verifyEmployeePin(selectedEmployee, pinInput))) {
       setFormError('กรุณาเลือกชื่อและกรอกรหัส PIN 4 หลักของตัวเองให้ถูกต้องก่อนแจ้งลางาน');
       return;
     }

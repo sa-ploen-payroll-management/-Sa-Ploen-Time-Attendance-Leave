@@ -139,6 +139,8 @@ export default function App() {
 
   const privateStoreRef = useRef<PrivateStorePayload | null>(null);
   const publicStoreRef = useRef<PublicStorePayload | null>(null);
+  const lastSyncedAttSigRef = useRef<string>('');
+  const lastSyncedLeaveSigRef = useRef<string>('');
 
   useEffect(() => {
     if (isNonOwnerGoogleSignedIn) {
@@ -266,6 +268,45 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVerifiedOwnerSession]);
 
+  // Automatically mirror incoming real-time Firestore logs (e.g. from employee phones) into Google Sheets when owner is connected
+  useEffect(() => {
+    if (!isGoogleConnected || !isVerifiedOwnerSession || !settings.spreadsheetId) {
+      return;
+    }
+
+    const attSig = attendance
+      .map((r) => `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}`)
+      .join(';');
+    const leaveSig = leaves
+      .map((l) => `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}`)
+      .join(';');
+
+    const needAttSync = attendance.length > 0 && attSig !== lastSyncedAttSigRef.current;
+    const needLeaveSync = leaves.length > 0 && leaveSig !== lastSyncedLeaveSigRef.current;
+    if (!needAttSync && !needLeaveSync) {
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      const token = await getAccessToken();
+      if (!token || !settings.spreadsheetId) return;
+      try {
+        if (needAttSync) {
+          await writeAttendanceLogToSheet(token, settings.spreadsheetId, attendance);
+          lastSyncedAttSigRef.current = attSig;
+        }
+        if (needLeaveSync) {
+          await writeLeaveRequestsToSheet(token, settings.spreadsheetId, leaves);
+          lastSyncedLeaveSigRef.current = leaveSig;
+        }
+      } catch {
+        // Silent background mirror retry on next change or manual sync
+      }
+    }, 1500);
+
+    return () => clearTimeout(timer);
+  }, [isGoogleConnected, isVerifiedOwnerSession, settings.spreadsheetId, attendance, leaves]);
+
   const ensureSheetReady = async (
     token: string
   ): Promise<{ spreadsheetId: string; driveFolderId: string }> => {
@@ -387,6 +428,24 @@ export default function App() {
             await runAutoSetupSheet(accessToken);
           },
         });
+      } else {
+        // Sync latest mobile Firestore data into existing Google Sheet right away
+        try {
+          if (attendance.length > 0) {
+            await writeAttendanceLogToSheet(accessToken, settings.spreadsheetId, attendance);
+            lastSyncedAttSigRef.current = attendance
+              .map((r) => `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}`)
+              .join(';');
+          }
+          if (leaves.length > 0) {
+            await writeLeaveRequestsToSheet(accessToken, settings.spreadsheetId, leaves);
+            lastSyncedLeaveSigRef.current = leaves
+              .map((l) => `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}`)
+              .join(';');
+          }
+        } catch {
+          // Will retry automatically via background effect or manual sync
+        }
       }
     } catch (err: any) {
       showToast('error', err?.message || 'ไม่สามารถเข้าสู่ระบบ Google ได้');
@@ -862,10 +921,31 @@ export default function App() {
   const handleReviewLeave = async (
     leave: LeaveRequest,
     decision: 'อนุมัติแล้ว' | 'ไม่อนุมัติ',
-    reviewerNote: string
+    reviewerNote: string,
+    employeeEmailOverride?: string
   ) => {
     const token = await getAccessToken();
     const targetEmp = settings.employees.find((e) => e.id === leave.employeeId);
+    const trimmedOverride = (employeeEmailOverride || '').trim();
+    const recipientEmail = trimmedOverride || targetEmp?.email || '';
+
+    const persistUpdatedEmployeeEmail = async () => {
+      if (trimmedOverride && targetEmp && trimmedOverride !== targetEmp.email) {
+        const nextSettings: StoreSettings = {
+          ...settings,
+          employees: settings.employees.map((e) =>
+            e.id === targetEmp.id ? { ...e, email: trimmedOverride } : e
+          ),
+        };
+        updateSettingsState(nextSettings);
+        try {
+          await saveStoreConfigToFirestore(nextSettings);
+        } catch {
+          // Non-fatal if offline
+        }
+      }
+    };
+
     const applyLocal = () => {
       const next = leaves.map((l) =>
         l.id === leave.id ? { ...l, status: decision, reviewerNote } : l
@@ -874,69 +954,105 @@ export default function App() {
       return next;
     };
 
-    const syncReviewCloud = async () => {
-      if (isVerifiedOwnerSession) {
-        await reviewLeaveInFirestore(leave.id, decision, reviewerNote);
-      }
+    const sendDecisionEmail = async (activeToken: string) => {
+      if (!recipientEmail) return false;
+      await sendGmailNotification(activeToken, {
+        to: recipientEmail,
+        subject: `[สระเพลิน] แจ้งผลการพิจารณาคำขอ${leave.leaveType}: ${decision}`,
+        bodyText: [
+          `สวัสดีคุณ ${leave.employeeName}`,
+          ``,
+          `เจ้าของร้านสระเพลินได้พิจารณาคำขอลาของคุณเรียบร้อยแล้ว โดยมีรายละเอียดดังนี้:`,
+          `- ประเภทการลา: ${leave.leaveType} (${leave.durationModeLabel})`,
+          `- วันที่ลา: ${leave.dateRangeLabel}`,
+          `- ช่วงเวลา: ${leave.timeRangeLabel} (${leave.amountLabel})`,
+          `- ผลการพิจารณา: ${decision}`,
+          reviewerNote ? `- หมายเหตุจากเจ้าของร้าน: ${reviewerNote}` : '',
+          ``,
+          `ขอบคุณครับ / ร้านสระเพลิน (Sa-Ploen)`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      });
+      return true;
     };
-
-    if (!token) {
-      applyLocal();
-      try {
-        await syncReviewCloud();
-        showToast(
-          'success',
-          isVerifiedOwnerSession
-            ? `อัปเดตสถานะใบลาเป็น "${decision}" และซิงค์ระบบกลางแล้ว`
-            : `อัปเดตในเครื่องแล้ว (Sign in with Google เพื่อซิงค์ให้พนักงานเห็น)`
-        );
-      } catch {
-        showToast('error', 'อัปเดตในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
-      }
-      return;
-    }
 
     const details = [
       `พนักงาน: ${leave.employeeName}`,
       `รายการ: ${leave.leaveType} (${leave.dateRangeLabel} · ${leave.amountLabel})`,
       `ผลการพิจารณา: ${decision}`,
+      recipientEmail
+        ? `ส่งอีเมลแจ้งผลไปยัง ${recipientEmail} ผ่าน Gmail`
+        : 'คำเตือน: พนักงานคนนี้ยังไม่มีอีเมล (ระบบจะอัปเดตสถานะโดยไม่ส่งเมล)',
     ];
-    if (targetEmp?.email) {
-      details.push(`ส่งอีเมลแจ้งผลไปยัง ${targetEmp.email} ผ่าน Gmail`);
+
+    if (!token) {
+      setConfirmation({
+        title: `ยืนยัน${decision === 'อนุมัติแล้ว' ? 'อนุมัติ' : 'ไม่อนุมัติ'}และส่งอีเมลแจ้งพนักงาน`,
+        description:
+          'กรุณาเชื่อมต่อบัญชี Google ของเจ้าของร้านเพื่ออัปเดตสถานะใน Google Sheets, ซิงค์ระบบ Real-time และส่งอีเมลแจ้งผลไปยังพนักงาน',
+        details,
+        isDestructive: decision === 'ไม่อนุมัติ',
+        confirmLabel: 'เชื่อมต่อ Google และยืนยัน',
+        onConfirm: async () => {
+          try {
+            const { user, accessToken } = await googleSignIn();
+            setGoogleUser(user);
+            setIsGoogleConnected(true);
+            if (
+              user.email &&
+              settings.ownerEmail &&
+              user.email.toLowerCase() !== settings.ownerEmail.toLowerCase()
+            ) {
+              showToast('error', `บัญชี ${user.email} ไม่ใช่บัญชีเจ้าของร้าน (${settings.ownerEmail})`);
+              return;
+            }
+            const next = applyLocal();
+            await persistUpdatedEmployeeEmail();
+            await reviewLeaveInFirestore(leave.id, decision, reviewerNote);
+            const { spreadsheetId } = await ensureSheetReady(accessToken);
+            await writeLeaveRequestsToSheet(accessToken, spreadsheetId, next);
+            const emailSent = await sendDecisionEmail(accessToken);
+            showToast(
+              'success',
+              emailSent
+                ? `อัปเดตสถานะ "${decision}" และส่งอีเมลแจ้ง ${recipientEmail} เรียบร้อยแล้ว`
+                : `อัปเดตสถานะ "${decision}" แล้ว (ยังไม่ได้ส่งเมลเนื่องจากไม่มีอีเมลพนักงาน)`
+            );
+          } catch (err: any) {
+            showToast('error', err?.message || 'ไม่สามารถเชื่อมต่อ Google เพื่อส่งเมลได้');
+          }
+        },
+      });
+      return;
     }
 
     setConfirmation({
       title: `ยืนยัน${decision === 'อนุมัติแล้ว' ? 'อนุมัติ' : 'ไม่อนุมัติ'}คำขอลา`,
       description:
-        'ระบบจะอัปเดตสถานะคำขอลาในแท็บ Leave_Requests ของ Google Sheets' +
-        (targetEmp?.email ? ' และส่งอีเมลแจ้งพนักงานผ่าน Gmail' : ''),
+        'ระบบจะอัปเดตสถานะคำขอลาในระบบ Real-time และแท็บ Leave_Requests ของ Google Sheets' +
+        (recipientEmail ? ' พร้อมส่งอีเมลแจ้งผลให้พนักงานผ่าน Gmail' : ''),
       details,
       isDestructive: decision === 'ไม่อนุมัติ',
       confirmLabel: decision === 'อนุมัติแล้ว' ? 'ยืนยันอนุมัติ' : 'ยืนยันไม่อนุมัติ',
       onConfirm: async () => {
         const next = applyLocal();
         try {
-          await syncReviewCloud();
+          await persistUpdatedEmployeeEmail();
+          if (isVerifiedOwnerSession) {
+            await reviewLeaveInFirestore(leave.id, decision, reviewerNote);
+          }
           const { spreadsheetId } = await ensureSheetReady(token);
           await writeLeaveRequestsToSheet(token, spreadsheetId, next);
-          if (targetEmp?.email) {
-            await sendGmailNotification(token, {
-              to: targetEmp.email,
-              subject: `[สระเพลิน] แจ้งผลการพิจารณาคำขอ${leave.leaveType}: ${decision}`,
-              bodyText: [
-                `สวัสดีคุณ ${leave.employeeName}`,
-                ``,
-                `คำขอ${leave.leaveType} (${leave.dateRangeLabel} · ${leave.amountLabel})`,
-                `สถานะ: ${decision}`,
-                reviewerNote ? `หมายเหตุ: ${reviewerNote}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n'),
-            });
-          }
-          showToast('success', `อัปเดตสถานะใบลา "${decision}" ลง Google Sheets เรียบร้อยแล้ว`);
+          const emailSent = await sendDecisionEmail(token);
+          showToast(
+            'success',
+            emailSent
+              ? `อัปเดตสถานะ "${decision}" ลง Google Sheets และส่งอีเมลแจ้ง ${recipientEmail} เรียบร้อยแล้ว`
+              : `อัปเดตสถานะ "${decision}" ลง Google Sheets แล้ว (พนักงานยังไม่มีอีเมล)`
+          );
         } catch (err: any) {
-          showToast('error', err?.message || 'อัปเดตในเครื่องแล้ว แต่ไม่สามารถซิงค์ Sheets ได้');
+          showToast('error', err?.message || 'อัปเดตในเครื่องแล้ว แต่ไม่สามารถซิงค์ Sheets/Gmail ได้');
         }
       },
     });

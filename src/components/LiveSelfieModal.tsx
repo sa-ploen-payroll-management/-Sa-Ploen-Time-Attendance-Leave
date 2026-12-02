@@ -28,6 +28,7 @@ export const LiveSelfieModal: React.FC<LiveSelfieModalProps> = ({
 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [captured, setCaptured] = useState<{ dataUrl: string; blob: Blob } | null>(null);
   const [liveTime, setLiveTime] = useState(() => new Date().toLocaleTimeString('th-TH'));
 
@@ -58,7 +59,7 @@ export const LiveSelfieModal: React.FC<LiveSelfieModalProps> = ({
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+        await videoRef.current.play().catch(() => undefined);
       }
     } catch (err: any) {
       setCameraError(
@@ -75,6 +76,7 @@ export const LiveSelfieModal: React.FC<LiveSelfieModalProps> = ({
     if (!isOpen) {
       stopCamera();
       setCaptured(null);
+      setSubmitting(false);
       return;
     }
     startCamera();
@@ -191,17 +193,27 @@ export const LiveSelfieModal: React.FC<LiveSelfieModalProps> = ({
                 <button
                   type="button"
                   onClick={handleRetake}
-                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl border border-[#D7CBB9] bg-white text-sm font-medium text-[#5C4430] hover:bg-[#F3ECE2] flex items-center justify-center gap-2 transition-colors"
+                  disabled={submitting}
+                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl border border-[#D7CBB9] bg-white text-sm font-medium text-[#5C4430] hover:bg-[#F3ECE2] flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>ถ่ายใหม่</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => onCaptureConfirmed(captured)}
-                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-sm font-medium transition-colors"
+                  disabled={submitting}
+                  onClick={async () => {
+                    if (submitting) return;
+                    setSubmitting(true);
+                    try {
+                      await onCaptureConfirmed(captured);
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-sm font-medium disabled:opacity-60 transition-colors"
                 >
-                  ยืนยันส่งข้อมูล
+                  {submitting ? 'กำลังส่งข้อมูล...' : 'ยืนยันส่งข้อมูล'}
                 </button>
               </>
             ) : (

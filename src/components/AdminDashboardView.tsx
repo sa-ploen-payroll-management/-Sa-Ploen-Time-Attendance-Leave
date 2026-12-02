@@ -10,6 +10,7 @@ import {
   Eye,
   FileSpreadsheet,
   Lock,
+  Mail,
   Pencil,
   Plus,
   ShieldAlert,
@@ -50,7 +51,8 @@ interface AdminDashboardViewProps {
   onReviewLeave: (
     leave: LeaveRequest,
     decision: 'อนุมัติแล้ว' | 'ไม่อนุมัติ',
-    reviewerNote: string
+    reviewerNote: string,
+    employeeEmailOverride?: string
   ) => Promise<void>;
   onMarkAbsent: (employee: Employee, date: string, note: string) => Promise<void>;
   onSaveManualAttendance: (payload: {
@@ -121,6 +123,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [manualError, setManualError] = useState('');
 
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [reviewEmails, setReviewEmails] = useState<Record<string, string>>({});
   const [copiedLink, setCopiedLink] = useState(false);
 
   const filteredAttendance = useMemo(() => {
@@ -468,16 +471,23 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {sheetUrl ? (
             <>
-              <div className="text-xs text-[#5C4430] min-w-0">
-                <span className="font-semibold text-[#2C221A]">ลิงก์ Google Sheet (3 แท็บ): </span>
-                <a
-                  href={sheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[#8B6F4E] underline break-all font-mono-tabular"
-                >
-                  {sheetUrl}
-                </a>
+              <div className="text-xs text-[#5C4430] min-w-0 space-y-1">
+                <div>
+                  <span className="font-semibold text-[#2C221A]">ลิงก์ Google Sheet (3 แท็บ): </span>
+                  <a
+                    href={sheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[#8B6F4E] underline break-all font-mono-tabular"
+                  >
+                    {sheetUrl}
+                  </a>
+                </div>
+                <p className="text-[11px] text-[#756556]">
+                  {isGoogleConnected
+                    ? 'เชื่อมต่อ Google แล้ว — ข้อมูลเข้า-ออกงานและใบลาจากมือถือจะซิงค์เข้า Google Sheets อัตโนมัติ'
+                    : 'กด Sign in with Google เพื่อให้ระบบซิงค์ข้อมูลจากมือถือพนักงานเข้า Google Sheets และส่งอีเมลอัตโนมัติ'}
+                </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
@@ -573,9 +583,19 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               คำขอลาที่รออนุมัติ ({pendingLeaves.length})
             </h3>
             <p className="text-xs text-[#756556] mt-0.5">
-              กดอนุมัติหรือไม่อนุมัติเพื่ออัปเดตสถานะลงในแท็บ Leave_Requests
+              กดอนุมัติหรือไม่อนุมัติเพื่ออัปเดตสถานะลงในแท็บ Leave_Requests และส่งอีเมลแจ้งผลให้พนักงาน
             </p>
           </div>
+          {!isGoogleConnected && pendingLeaves.length > 0 && (
+            <button
+              type="button"
+              onClick={onGoogleSignIn}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-xs font-medium text-[#5C4430] inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Mail className="w-3.5 h-3.5 text-[#8B6F4E]" />
+              <span>เชื่อมต่อ Google เพื่อส่งเมลแจ้งพนักงาน</span>
+            </button>
+          )}
         </div>
 
         {pendingLeaves.length === 0 ? (
@@ -584,72 +604,114 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-[#F3ECE2] border border-[#E5DCCF] rounded-xl overflow-hidden">
-            {pendingLeaves.map((lv) => (
-              <div
-                key={lv.id}
-                className="p-4 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#2C221A]">
-                    <span>{lv.employeeName}</span>
-                    <span className="text-[#8B6F4E]">·</span>
-                    <span>{lv.leaveType}</span>
-                    <span className="text-[#8B6F4E]">·</span>
-                    <span className="font-mono-tabular text-xs font-medium text-[#5C4430]">
-                      {lv.durationModeLabel} ({lv.amountLabel})
-                    </span>
+            {pendingLeaves.map((lv) => {
+              const targetEmp = settings.employees.find((e) => e.id === lv.employeeId);
+              const effectiveEmail =
+                reviewEmails[lv.id] !== undefined
+                  ? reviewEmails[lv.id]
+                  : targetEmp?.email || '';
+
+              return (
+                <div
+                  key={lv.id}
+                  className="p-4 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#2C221A]">
+                      <span>{lv.employeeName}</span>
+                      <span className="text-[#8B6F4E]">·</span>
+                      <span>{lv.leaveType}</span>
+                      <span className="text-[#8B6F4E]">·</span>
+                      <span className="font-mono-tabular text-xs font-medium text-[#5C4430]">
+                        {lv.durationModeLabel} ({lv.amountLabel})
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#756556]">
+                      วันที่ลา: {lv.dateRangeLabel} · ช่วงเวลา: {lv.timeRangeLabel}
+                    </div>
+                    <div className="text-xs text-[#5C4430]">เหตุผล: {lv.reason}</div>
+                    <div className="text-xs text-[#756556] flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-[#8B6F4E] shrink-0" />
+                      {targetEmp?.email ? (
+                        <span>อีเมลแจ้งผลพนักงาน: {targetEmp.email}</span>
+                      ) : (
+                        <span className="text-[#B45309]">
+                          ยังไม่ได้ระบุอีเมลพนักงาน (กรอกอีเมลด้านขวาเพื่อส่งผลทางเมล)
+                        </span>
+                      )}
+                    </div>
+                    {lv.evidenceUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onViewPhoto(lv.evidenceUrl, `หลักฐานการลา - ${lv.employeeName}`)
+                        }
+                        className="text-xs text-[#8B6F4E] hover:underline inline-flex items-center gap-1 pt-0.5"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>เปิดดูรูปถ่ายหลักฐาน</span>
+                      </button>
+                    )}
                   </div>
-                  <div className="text-xs text-[#756556]">
-                    วันที่ลา: {lv.dateRangeLabel} · ช่วงเวลา: {lv.timeRangeLabel}
-                  </div>
-                  <div className="text-xs text-[#5C4430]">เหตุผล: {lv.reason}</div>
-                  {lv.evidenceUrl && (
+
+                  <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 shrink-0">
+                    {!targetEmp?.email && (
+                      <input
+                        type="email"
+                        placeholder="อีเมลพนักงาน (สำหรับส่งผล)"
+                        value={effectiveEmail}
+                        onChange={(e) =>
+                          setReviewEmails((prev) => ({
+                            ...prev,
+                            [lv.id]: e.target.value,
+                          }))
+                        }
+                        className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs text-[#2C221A]"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      placeholder="หมายเหตุ (ไม่บังคับ)"
+                      value={reviewNotes[lv.id] || ''}
+                      onChange={(e) =>
+                        setReviewNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
+                      }
+                      className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs text-[#2C221A]"
+                    />
                     <button
                       type="button"
                       onClick={() =>
-                        onViewPhoto(lv.evidenceUrl, `หลักฐานการลา - ${lv.employeeName}`)
+                        onReviewLeave(
+                          lv,
+                          'อนุมัติแล้ว',
+                          reviewNotes[lv.id] || '',
+                          effectiveEmail.trim()
+                        )
                       }
-                      className="text-xs text-[#8B6F4E] hover:underline inline-flex items-center gap-1 pt-0.5"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
                     >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>เปิดดูรูปถ่ายหลักฐาน</span>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>อนุมัติ</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReviewLeave(
+                          lv,
+                          'ไม่อนุมัติ',
+                          reviewNotes[lv.id] || '',
+                          effectiveEmail.trim()
+                        )
+                      }
+                      className="min-h-[40px] px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>ไม่อนุมัติ</span>
+                    </button>
+                  </div>
                 </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-                  <input
-                    type="text"
-                    placeholder="หมายเหตุ (ไม่บังคับ)"
-                    value={reviewNotes[lv.id] || ''}
-                    onChange={(e) =>
-                      setReviewNotes((prev) => ({ ...prev, [lv.id]: e.target.value }))
-                    }
-                    className="h-10 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs text-[#2C221A]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onReviewLeave(lv, 'อนุมัติแล้ว', reviewNotes[lv.id] || '')
-                    }
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span>อนุมัติ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onReviewLeave(lv, 'ไม่อนุมัติ', reviewNotes[lv.id] || '')
-                    }
-                    className="min-h-[40px] px-4 py-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>ไม่อนุมัติ</span>
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
