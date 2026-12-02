@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   CalendarPlus,
@@ -46,6 +46,22 @@ import {
   writeLeaveRequestsToSheet,
   writeSettingsToSheet,
 } from './services/googleWorkspace';
+import {
+  createAttendanceInFirestore,
+  createLeaveInFirestore,
+  deleteAttendanceInFirestore,
+  employeeCheckoutInFirestore,
+  ownerSaveAttendanceInFirestore,
+  PrivateStorePayload,
+  PublicStorePayload,
+  reviewLeaveInFirestore,
+  saveStoreConfigToFirestore,
+  seedStoreIfMissingInFirestore,
+  subscribeAttendanceLogs,
+  subscribeLeaveRequests,
+  subscribePrivateStoreSettings,
+  subscribePublicStoreSettings,
+} from './services/firestoreSync';
 import { getLocalDateKey, getLocalTimeHHMM } from './utils/geoAndTime';
 import { CheckInView } from './components/CheckInView';
 import { LeaveRequestView } from './components/LeaveRequestView';
@@ -114,6 +130,16 @@ export default function App() {
       googleUser.email.toLowerCase() !== settings.ownerEmail.toLowerCase()
   );
 
+  const isVerifiedOwnerSession = Boolean(
+    googleUser?.email &&
+      googleUser.emailVerified &&
+      googleUser.email.toLowerCase() ===
+        (settings.ownerEmail || 'sa.ploen2026@gmail.com').toLowerCase()
+  );
+
+  const privateStoreRef = useRef<PrivateStorePayload | null>(null);
+  const publicStoreRef = useRef<PublicStorePayload | null>(null);
+
   useEffect(() => {
     if (isNonOwnerGoogleSignedIn) {
       setIsAdminUnlocked(false);
@@ -127,20 +153,118 @@ export default function App() {
     }
   }, [isAdminUnlocked, activeTab]);
 
-  const updateSettingsState = (next: StoreSettings) => {
+  const updateSettingsState = useCallback((next: StoreSettings) => {
     setSettings(next);
     saveLocalSettings(next);
-  };
+  }, []);
 
-  const updateAttendanceState = (next: AttendanceRecord[]) => {
+  const updateAttendanceState = useCallback((next: AttendanceRecord[]) => {
     setAttendance(next);
     saveLocalAttendance(next);
-  };
+  }, []);
 
-  const updateLeavesState = (next: LeaveRequest[]) => {
+  const updateLeavesState = useCallback((next: LeaveRequest[]) => {
     setLeaves(next);
     saveLocalLeaves(next);
-  };
+  }, []);
+
+  // Real-time Firestore listeners for public store config, attendance logs, and leave requests (all devices)
+  useEffect(() => {
+    const unsubPublic = subscribePublicStoreSettings((pub) => {
+      publicStoreRef.current = pub;
+      if (!pub) return;
+      const priv = privateStoreRef.current;
+      setSettings((prev) => {
+        const mergedEmployees: Employee[] = pub.employees.map((pubEmp) => {
+          const privEmp = priv?.employees.find((e) => e.id === pubEmp.id);
+          return {
+            id: pubEmp.id,
+            name: pubEmp.name,
+            role: pubEmp.role,
+            active: pubEmp.active,
+            pinHash: pubEmp.pinHash,
+            pin: privEmp?.pin || '',
+            email: privEmp?.email || '',
+          };
+        });
+        const next: StoreSettings = {
+          ...prev,
+          storeName: pub.storeName || prev.storeName,
+          storeLat: pub.storeLat,
+          storeLng: pub.storeLng,
+          radiusMeters: pub.radiusMeters,
+          workStartTime: pub.workStartTime,
+          workEndTime: pub.workEndTime,
+          lateAfterTime: pub.lateAfterTime,
+          adminPinHash: pub.adminPinHash,
+          adminPin: priv ? priv.adminPin : prev.adminPin === '1234' ? '' : prev.adminPin,
+          employees: mergedEmployees,
+        };
+        saveLocalSettings(next);
+        return next;
+      });
+    });
+
+    const unsubAttendance = subscribeAttendanceLogs((records) => {
+      if (records.length > 0 || publicStoreRef.current !== null) {
+        updateAttendanceState(records);
+      }
+    });
+
+    const unsubLeaves = subscribeLeaveRequests((items) => {
+      if (items.length > 0 || publicStoreRef.current !== null) {
+        updateLeavesState(items);
+      }
+    });
+
+    return () => {
+      unsubPublic();
+      unsubAttendance();
+      unsubLeaves();
+    };
+  }, [updateAttendanceState, updateLeavesState]);
+
+  // Owner-only real-time listener for private credentials (raw PINs, emails, Sheets/Drive IDs)
+  useEffect(() => {
+    if (!isVerifiedOwnerSession) {
+      privateStoreRef.current = null;
+      return;
+    }
+
+    const unsubPrivate = subscribePrivateStoreSettings((priv) => {
+      privateStoreRef.current = priv;
+      if (!priv) return;
+      setSettings((prev) => {
+        const mergedEmployees: Employee[] = priv.employees.map((privEmp) => {
+          const pubEmp = publicStoreRef.current?.employees.find(
+            (e) => e.id === privEmp.id
+          );
+          return {
+            ...privEmp,
+            pinHash: pubEmp?.pinHash,
+          };
+        });
+        const next: StoreSettings = {
+          ...prev,
+          adminPin: priv.adminPin || prev.adminPin,
+          ownerEmail: priv.ownerEmail || prev.ownerEmail,
+          spreadsheetId: priv.spreadsheetId || prev.spreadsheetId,
+          driveFolderId: priv.driveFolderId || prev.driveFolderId,
+          employees: mergedEmployees,
+        };
+        saveLocalSettings(next);
+        return next;
+      });
+    });
+
+    // If cloud store hasn't been initialized yet, push current local data once
+    seedStoreIfMissingInFirestore(settings, attendance, leaves).catch(() => {
+      // Errors logged in firestoreSync
+    });
+
+    return () => unsubPrivate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVerifiedOwnerSession]);
 
   const ensureSheetReady = async (
     token: string
@@ -178,6 +302,7 @@ export default function App() {
       );
       if (remoteSettings && remoteSettings.employees.length > 0) {
         updateSettingsState(remoteSettings);
+        await saveStoreConfigToFirestore(remoteSettings);
         const remoteAttendance = await readAttendanceFromSheet(
           token,
           spreadsheetId,
@@ -188,9 +313,18 @@ export default function App() {
           spreadsheetId,
           remoteSettings.employees
         );
-        if (remoteAttendance.length > 0) updateAttendanceState(remoteAttendance);
-        if (remoteLeaves.length > 0) updateLeavesState(remoteLeaves);
+        if (remoteAttendance.length > 0) {
+          updateAttendanceState(remoteAttendance);
+          await Promise.all(
+            remoteAttendance.map((rec) => ownerSaveAttendanceInFirestore(rec))
+          );
+        }
+        if (remoteLeaves.length > 0) {
+          updateLeavesState(remoteLeaves);
+          await Promise.all(remoteLeaves.map((lv) => createLeaveInFirestore(lv)));
+        }
       } else {
+        await saveStoreConfigToFirestore(baseSettings);
         await writeSettingsToSheet(token, spreadsheetId, baseSettings);
         if (attendance.length > 0) {
           await writeAttendanceLogToSheet(token, spreadsheetId, attendance);
@@ -213,6 +347,29 @@ export default function App() {
       setGoogleUser(user);
       setIsGoogleConnected(true);
       showToast('success', `เชื่อมต่อบัญชี Google (${user.email}) สำเร็จ`);
+
+      if (
+        user.email &&
+        user.emailVerified &&
+        user.email.toLowerCase() ===
+          (settings.ownerEmail || 'sa.ploen2026@gmail.com').toLowerCase()
+      ) {
+        try {
+          const seeded = await seedStoreIfMissingInFirestore(
+            settings,
+            attendance,
+            leaves
+          );
+          if (seeded) {
+            showToast(
+              'success',
+              'ซิงค์ข้อมูลร้านขึ้นฐานข้อมูลกลาง (Real-time) เรียบร้อยแล้ว'
+            );
+          }
+        } catch {
+          // Handled inside seedStoreIfMissingInFirestore
+        }
+      }
 
       // Immediately offer to create/connect the 3-tab Google Sheet right after sign-in
       if (!settings.spreadsheetId) {
@@ -321,9 +478,23 @@ export default function App() {
 
   const handleSaveSettings = async (updated: StoreSettings) => {
     const token = await getAccessToken();
+    updateSettingsState(updated);
+
+    if (isVerifiedOwnerSession) {
+      try {
+        await saveStoreConfigToFirestore(updated);
+      } catch (err: any) {
+        showToast('error', err?.message || 'ไม่สามารถซิงค์การตั้งค่าขึ้นระบบกลางได้');
+      }
+    }
+
     if (!token) {
-      updateSettingsState(updated);
-      showToast('success', 'บันทึกการตั้งค่าร้านในเครื่องเรียบร้อยแล้ว');
+      showToast(
+        'success',
+        isVerifiedOwnerSession
+          ? 'บันทึกและซิงค์การตั้งค่าขึ้นระบบกลาง Real-time เรียบร้อยแล้ว'
+          : 'บันทึกในเครื่องนี้แล้ว (กรุณา Sign in with Google เพื่อซิงค์ให้พนักงานทุกเครื่องเห็น)'
+      );
       return;
     }
 
@@ -342,8 +513,11 @@ export default function App() {
           const { spreadsheetId, driveFolderId } = await ensureSheetReady(token);
           const merged = { ...updated, spreadsheetId, driveFolderId };
           updateSettingsState(merged);
+          if (isVerifiedOwnerSession) {
+            await saveStoreConfigToFirestore(merged);
+          }
           await writeSettingsToSheet(token, spreadsheetId, merged);
-          showToast('success', 'บันทึกการตั้งค่าลงเครื่องและ Google Sheets เรียบร้อยแล้ว');
+          showToast('success', 'บันทึกการตั้งค่าลงระบบ Real-time และ Google Sheets เรียบร้อยแล้ว');
         } catch (err: any) {
           updateSettingsState(updated);
           showToast('error', err?.message || 'บันทึกในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้');
@@ -364,38 +538,49 @@ export default function App() {
     photoBlob: Blob;
   }) => {
     const token = await getAccessToken();
+    const recordId = `att_${Date.now()}`;
+
+    const buildCheckInRecord = (photoUrl: string): AttendanceRecord => ({
+      id: recordId,
+      date: payload.date,
+      employeeId: payload.employee.id,
+      employeeName: payload.employee.name,
+      checkInTime: payload.time,
+      checkInCoords: payload.coords,
+      checkInDistance: payload.distance,
+      lateStatus: payload.lateStatus,
+      lateMinutes: payload.lateMinutes,
+      checkOutTime: '',
+      checkOutCoords: '',
+      checkOutDistance: null,
+      totalHours: null,
+      checkInPhotoUrl: photoUrl,
+      checkOutPhotoUrl: '',
+      recordType: 'work',
+      note: '',
+    });
 
     const saveLocalOnly = (photoUrl: string) => {
-      const record: AttendanceRecord = {
-        id: `att_${Date.now()}`,
-        date: payload.date,
-        employeeId: payload.employee.id,
-        employeeName: payload.employee.name,
-        checkInTime: payload.time,
-        checkInCoords: payload.coords,
-        checkInDistance: payload.distance,
-        lateStatus: payload.lateStatus,
-        lateMinutes: payload.lateMinutes,
-        checkOutTime: '',
-        checkOutCoords: '',
-        checkOutDistance: null,
-        totalHours: null,
-        checkInPhotoUrl: photoUrl,
-        checkOutPhotoUrl: '',
-        recordType: 'work',
-        note: '',
-      };
-      const next = [record, ...attendance];
+      const record = buildCheckInRecord(photoUrl);
+      const next = [record, ...attendance.filter((r) => r.id !== record.id)];
       updateAttendanceState(next);
-      return next;
+      return { record, next };
     };
 
     if (!token) {
-      saveLocalOnly(payload.photoDataUrl);
-      showToast(
-        'success',
-        `ลงเวลาเข้างานของ ${payload.employee.name} สำเร็จ (${payload.lateStatus})`
-      );
+      const { record } = saveLocalOnly(payload.photoDataUrl);
+      try {
+        await createAttendanceInFirestore(record);
+        showToast(
+          'success',
+          `ลงเวลาเข้างานของ ${payload.employee.name} และซิงค์ข้อมูลเรียบร้อย (${payload.lateStatus})`
+        );
+      } catch {
+        showToast(
+          'error',
+          `ลงเวลาในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ`
+        );
+      }
       return;
     }
 
@@ -419,14 +604,20 @@ export default function App() {
             payload.photoBlob,
             fileName
           );
-          const next = saveLocalOnly(uploaded.webViewLink);
+          const { record, next } = saveLocalOnly(uploaded.webViewLink);
+          await createAttendanceInFirestore(record);
           await writeAttendanceLogToSheet(token, spreadsheetId, next);
           showToast(
             'success',
             `บันทึกเข้างานและอัปโหลดรูปไปยัง Google Drive สำเร็จ (${payload.lateStatus})`
           );
         } catch (err: any) {
-          saveLocalOnly(payload.photoDataUrl);
+          const { record } = saveLocalOnly(payload.photoDataUrl);
+          try {
+            await createAttendanceInFirestore(record);
+          } catch {
+            // Ignored if offline
+          }
           showToast(
             'error',
             err?.message || 'บันทึกในเครื่องแล้ว แต่ไม่สามารถส่งขึ้น Google Sheets ได้'
@@ -465,12 +656,28 @@ export default function App() {
       return next;
     };
 
+    const syncCheckoutCloud = async (photoUrl: string) => {
+      await employeeCheckoutInFirestore({
+        recordId: payload.existingRecord.id,
+        checkOutTime: payload.time,
+        checkOutCoords: payload.coords,
+        checkOutDistance: payload.distance,
+        totalHours: payload.totalHours,
+        checkOutPhotoUrl: photoUrl,
+      });
+    };
+
     if (!token) {
       saveLocalCheckout(payload.photoDataUrl);
-      showToast(
-        'success',
-        `ลงเวลาออกงานสำเร็จ · ชั่วโมงทำงานรวม ${payload.totalHours.toFixed(2)} ชม.`
-      );
+      try {
+        await syncCheckoutCloud(payload.photoDataUrl);
+        showToast(
+          'success',
+          `ลงเวลาออกงานสำเร็จและซิงค์ข้อมูลเรียบร้อย · ชั่วโมงทำงานรวม ${payload.totalHours.toFixed(2)} ชม.`
+        );
+      } catch {
+        showToast('error', 'บันทึกออกงานในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -495,6 +702,7 @@ export default function App() {
             fileName
           );
           const next = saveLocalCheckout(uploaded.webViewLink);
+          await syncCheckoutCloud(uploaded.webViewLink);
           await writeAttendanceLogToSheet(token, spreadsheetId, next);
           showToast(
             'success',
@@ -502,6 +710,11 @@ export default function App() {
           );
         } catch (err: any) {
           saveLocalCheckout(payload.photoDataUrl);
+          try {
+            await syncCheckoutCloud(payload.photoDataUrl);
+          } catch {
+            // Ignored
+          }
           showToast(
             'error',
             err?.message || 'บันทึกออกงานในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้'
@@ -530,36 +743,44 @@ export default function App() {
   }) => {
     const token = await getAccessToken();
     const submittedAt = `${getLocalDateKey()} ${getLocalTimeHHMM()}`;
+    const leaveId = `lv_${Date.now()}`;
+
+    const buildLeaveItem = (evidenceUrl: string): LeaveRequest => ({
+      id: leaveId,
+      submittedAt,
+      employeeId: payload.employee.id,
+      employeeName: payload.employee.name,
+      leaveType: payload.leaveType,
+      durationMode: payload.durationMode,
+      durationModeLabel: payload.durationModeLabel,
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      dateRangeLabel: payload.dateRangeLabel,
+      timeRangeLabel: payload.timeRangeLabel,
+      amountLabel: payload.amountLabel,
+      amountHours: payload.amountHours,
+      amountDays: payload.amountDays,
+      reason: payload.reason,
+      evidenceUrl,
+      status: 'รออนุมัติ',
+      reviewerNote: '',
+    });
 
     const saveLocalLeave = (evidenceUrl: string) => {
-      const item: LeaveRequest = {
-        id: `lv_${Date.now()}`,
-        submittedAt,
-        employeeId: payload.employee.id,
-        employeeName: payload.employee.name,
-        leaveType: payload.leaveType,
-        durationMode: payload.durationMode,
-        durationModeLabel: payload.durationModeLabel,
-        startDate: payload.startDate,
-        endDate: payload.endDate,
-        dateRangeLabel: payload.dateRangeLabel,
-        timeRangeLabel: payload.timeRangeLabel,
-        amountLabel: payload.amountLabel,
-        amountHours: payload.amountHours,
-        amountDays: payload.amountDays,
-        reason: payload.reason,
-        evidenceUrl,
-        status: 'รออนุมัติ',
-        reviewerNote: '',
-      };
-      const next = [item, ...leaves];
+      const item = buildLeaveItem(evidenceUrl);
+      const next = [item, ...leaves.filter((l) => l.id !== item.id)];
       updateLeavesState(next);
-      return next;
+      return { item, next };
     };
 
     if (!token) {
-      saveLocalLeave(payload.evidenceDataUrl);
-      showToast('success', 'ส่งคำขอแจ้งลางานเรียบร้อยแล้ว (สถานะ: รออนุมัติ)');
+      const { item } = saveLocalLeave(payload.evidenceDataUrl);
+      try {
+        await createLeaveInFirestore(item);
+        showToast('success', 'ส่งคำขอแจ้งลางานและซิงค์ขึ้นระบบกลางเรียบร้อยแล้ว (สถานะ: รออนุมัติ)');
+      } catch {
+        showToast('error', 'บันทึกคำขอในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -595,7 +816,8 @@ export default function App() {
             );
             finalEvidenceUrl = uploaded.webViewLink;
           }
-          const next = saveLocalLeave(finalEvidenceUrl);
+          const { item, next } = saveLocalLeave(finalEvidenceUrl);
+          await createLeaveInFirestore(item);
           await writeLeaveRequestsToSheet(token, spreadsheetId, next);
 
           if (payload.notifyByEmail && settings.ownerEmail) {
@@ -622,7 +844,12 @@ export default function App() {
 
           showToast('success', 'ส่งคำขอแจ้งลางานและบันทึกลง Google Sheets เรียบร้อยแล้ว');
         } catch (err: any) {
-          saveLocalLeave(payload.evidenceDataUrl);
+          const { item } = saveLocalLeave(payload.evidenceDataUrl);
+          try {
+            await createLeaveInFirestore(item);
+          } catch {
+            // Ignored
+          }
           showToast(
             'error',
             err?.message || 'บันทึกคำขอในเครื่องแล้ว แต่ไม่สามารถส่งขึ้น Google Sheets ได้'
@@ -647,9 +874,25 @@ export default function App() {
       return next;
     };
 
+    const syncReviewCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await reviewLeaveInFirestore(leave.id, decision, reviewerNote);
+      }
+    };
+
     if (!token) {
       applyLocal();
-      showToast('success', `อัปเดตสถานะใบลาเป็น "${decision}" เรียบร้อยแล้ว`);
+      try {
+        await syncReviewCloud();
+        showToast(
+          'success',
+          isVerifiedOwnerSession
+            ? `อัปเดตสถานะใบลาเป็น "${decision}" และซิงค์ระบบกลางแล้ว`
+            : `อัปเดตในเครื่องแล้ว (Sign in with Google เพื่อซิงค์ให้พนักงานเห็น)`
+        );
+      } catch {
+        showToast('error', 'อัปเดตในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -673,6 +916,7 @@ export default function App() {
       onConfirm: async () => {
         const next = applyLocal();
         try {
+          await syncReviewCloud();
           const { spreadsheetId } = await ensureSheetReady(token);
           await writeLeaveRequestsToSheet(token, spreadsheetId, next);
           if (targetEmp?.email) {
@@ -700,35 +944,51 @@ export default function App() {
 
   const handleMarkAbsent = async (employee: Employee, date: string, note: string) => {
     const token = await getAccessToken();
+    const record: AttendanceRecord = {
+      id: `abs_${Date.now()}`,
+      date,
+      employeeId: employee.id,
+      employeeName: employee.name,
+      checkInTime: '-',
+      checkInCoords: '-',
+      checkInDistance: null,
+      lateStatus: 'ขาดงาน',
+      lateMinutes: 0,
+      checkOutTime: '-',
+      checkOutCoords: '-',
+      checkOutDistance: null,
+      totalHours: 0,
+      checkInPhotoUrl: '',
+      checkOutPhotoUrl: '',
+      recordType: 'absent',
+      note,
+    };
 
     const applyLocal = () => {
-      const record: AttendanceRecord = {
-        id: `abs_${Date.now()}`,
-        date,
-        employeeId: employee.id,
-        employeeName: employee.name,
-        checkInTime: '-',
-        checkInCoords: '-',
-        checkInDistance: null,
-        lateStatus: 'ขาดงาน',
-        lateMinutes: 0,
-        checkOutTime: '-',
-        checkOutCoords: '-',
-        checkOutDistance: null,
-        totalHours: 0,
-        checkInPhotoUrl: '',
-        checkOutPhotoUrl: '',
-        recordType: 'absent',
-        note,
-      };
       const next = [record, ...attendance];
       updateAttendanceState(next);
       return next;
     };
 
+    const syncAbsentCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await ownerSaveAttendanceInFirestore(record);
+      }
+    };
+
     if (!token) {
       applyLocal();
-      showToast('success', `บันทึกขาดงานของ ${employee.name} วันที่ ${date} แล้ว`);
+      try {
+        await syncAbsentCloud();
+        showToast(
+          'success',
+          isVerifiedOwnerSession
+            ? `บันทึกขาดงานของ ${employee.name} วันที่ ${date} และซิงค์แล้ว`
+            : `บันทึกขาดงานในเครื่องแล้ว (Sign in with Google เพื่อซิงค์)`
+        );
+      } catch {
+        showToast('error', 'บันทึกในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -742,6 +1002,7 @@ export default function App() {
       onConfirm: async () => {
         const next = applyLocal();
         try {
+          await syncAbsentCloud();
           const { spreadsheetId } = await ensureSheetReady(token);
           await writeAttendanceLogToSheet(token, spreadsheetId, next);
           showToast('success', 'บันทึกขาดงานลง Google Sheets เรียบร้อยแล้ว');
@@ -835,27 +1096,45 @@ export default function App() {
       };
     };
 
+    const existingTarget = payload.editingRecordId
+      ? attendance.find((rec) => rec.id === payload.editingRecordId)
+      : undefined;
+    const savedRecord = buildRecord(existingTarget);
+
     const applyLocal = () => {
       let next: AttendanceRecord[];
       if (payload.editingRecordId) {
         next = attendance.map((rec) =>
-          rec.id === payload.editingRecordId ? buildRecord(rec) : rec
+          rec.id === payload.editingRecordId ? savedRecord : rec
         );
       } else {
-        next = [buildRecord(), ...attendance];
+        next = [savedRecord, ...attendance];
       }
       updateAttendanceState(next);
       return next;
     };
 
+    const syncManualCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await ownerSaveAttendanceInFirestore(savedRecord);
+      }
+    };
+
     if (!token) {
       applyLocal();
-      showToast(
-        'success',
-        isEdit
-          ? `แก้ไขเวลาทำงานของ ${payload.employee.name} เรียบร้อยแล้ว`
-          : `เพิ่มเวลาทำงานให้ ${payload.employee.name} เรียบร้อยแล้ว`
-      );
+      try {
+        await syncManualCloud();
+        showToast(
+          'success',
+          isVerifiedOwnerSession
+            ? isEdit
+              ? `แก้ไขเวลาทำงานของ ${payload.employee.name} และซิงค์ระบบกลางแล้ว`
+              : `เพิ่มเวลาทำงานให้ ${payload.employee.name} และซิงค์ระบบกลางแล้ว`
+            : `บันทึกในเครื่องแล้ว (Sign in with Google เพื่อซิงค์ให้พนักงานทุกเครื่องเห็น)`
+        );
+      } catch {
+        showToast('error', 'บันทึกในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -880,6 +1159,7 @@ export default function App() {
       onConfirm: async () => {
         const next = applyLocal();
         try {
+          await syncManualCloud();
           const { spreadsheetId } = await ensureSheetReady(token);
           await writeAttendanceLogToSheet(token, spreadsheetId, next);
           showToast(
@@ -904,9 +1184,20 @@ export default function App() {
       return next;
     };
 
+    const syncDeleteCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await deleteAttendanceInFirestore(record.id);
+      }
+    };
+
     if (!token) {
       applyLocal();
-      showToast('success', `ลบบันทึกเวลาของ ${record.employeeName} วันที่ ${record.date} แล้ว`);
+      try {
+        await syncDeleteCloud();
+        showToast('success', `ลบบันทึกเวลาของ ${record.employeeName} วันที่ ${record.date} แล้ว`);
+      } catch {
+        showToast('error', 'ลบในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
       return;
     }
 
@@ -924,6 +1215,7 @@ export default function App() {
       onConfirm: async () => {
         const next = applyLocal();
         try {
+          await syncDeleteCloud();
           const { spreadsheetId } = await ensureSheetReady(token);
           await writeAttendanceLogToSheet(token, spreadsheetId, next);
           showToast('success', 'ลบบันทึกเวลาและอัปเดต Google Sheets เรียบร้อยแล้ว');
@@ -1188,6 +1480,7 @@ export default function App() {
             ) : (
               <AdminPinGate
                 expectedPin={settings.adminPin}
+                expectedPinHash={settings.adminPinHash}
                 sectionLabel="เมนูเจ้าของร้านทั้งหมด (แดชบอร์ดและตั้งค่าร้าน)"
                 onUnlock={() => {
                   setIsAdminUnlocked(true);

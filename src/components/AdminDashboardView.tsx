@@ -231,6 +231,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
     return (
       <AdminPinGate
         expectedPin={settings.adminPin}
+        expectedPinHash={settings.adminPinHash}
         sectionLabel="แดชบอร์ดเจ้าของร้าน (เฉพาะเจ้าของร้านเท่านั้น)"
         onUnlock={onUnlockAdmin}
       />
@@ -501,7 +502,9 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
           ) : (
             <>
               <p className="text-xs text-[#5C4430]">
-                ยังไม่ได้สร้างไฟล์ Google Sheet ในบัญชี Google ของร้าน
+                {!googleUser
+                  ? `กรุณา Sign in with Google (${settings.ownerEmail}) เพื่อซิงค์ข้อมูล Real-time ข้ามเครื่องและสร้าง Google Sheet`
+                  : 'ยังไม่ได้สร้างไฟล์ Google Sheet ในบัญชี Google ของร้าน'}
               </p>
               <button
                 type="button"
@@ -512,7 +515,7 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
               >
                 {isGoogleConnected
                   ? 'สร้าง Google Sheet 3 แท็บและรับลิงก์'
-                  : 'Sign in with Google เพื่อสร้าง Sheet'}
+                  : 'Sign in with Google เพื่อเชื่อมต่อระบบ'}
               </button>
             </>
           )}

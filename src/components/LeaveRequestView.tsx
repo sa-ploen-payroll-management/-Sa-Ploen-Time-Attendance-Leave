@@ -19,7 +19,11 @@ import {
   LeaveType,
   StoreSettings,
 } from '../types/app';
-import { calculateLeaveMetrics, getLocalDateKey } from '../utils/geoAndTime';
+import {
+  calculateLeaveMetrics,
+  getLocalDateKey,
+  verifyEmployeePin,
+} from '../utils/geoAndTime';
 
 interface LeaveRequestViewProps {
   settings: StoreSettings;
@@ -88,12 +92,13 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
   const isPinVerified =
     selectedEmployee !== null && verifiedEmployeeId === selectedEmployee.id;
 
-  const handlePinChange = (value: string) => {
+  const handlePinChange = async (value: string) => {
     const cleaned = value.replace(/\D/g, '').slice(0, 4);
     setPinInput(cleaned);
     setPinError('');
     if (cleaned.length === 4 && selectedEmployee) {
-      if (cleaned === selectedEmployee.pin) {
+      const ok = await verifyEmployeePin(selectedEmployee, cleaned);
+      if (ok) {
         setVerifiedEmployeeId(selectedEmployee.id);
       } else {
         setVerifiedEmployeeId(null);
@@ -143,7 +148,7 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1200;
+        const maxDim = 720;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const scale = Math.min(maxDim / width, maxDim / height);
@@ -156,14 +161,14 @@ export const LeaveRequestView: React.FC<LeaveRequestViewProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.72);
         setEvidenceDataUrl(compressedUrl);
         canvas.toBlob(
           (blob) => {
             if (blob) setEvidenceBlob(blob);
           },
           'image/jpeg',
-          0.8
+          0.72
         );
       };
       img.src = String(reader.result);

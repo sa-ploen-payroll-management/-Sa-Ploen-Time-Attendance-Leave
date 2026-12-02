@@ -1,4 +1,60 @@
-import { AttendanceRecord, HalfDayPeriod, LeaveDurationMode, LeaveRequest } from '../types/app';
+import {
+  AttendanceRecord,
+  Employee,
+  HalfDayPeriod,
+  LeaveDurationMode,
+  LeaveRequest,
+  StoreSettings,
+} from '../types/app';
+
+export async function hashPin(scopeId: string, pin: string): Promise<string> {
+  const input = `saploen_v1:${scopeId}:${pin.trim()}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const encoded = new TextEncoder().encode(input);
+    const digest = await crypto.subtle.digest('SHA-256', encoded);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv_${(h >>> 0).toString(16)}`;
+}
+
+export async function verifyEmployeePin(
+  employee: Employee,
+  rawPin: string
+): Promise<boolean> {
+  const cleaned = rawPin.trim();
+  if (!cleaned) return false;
+  if (employee.pin && cleaned === employee.pin) {
+    return true;
+  }
+  if (employee.pinHash) {
+    const computed = await hashPin(employee.id, cleaned);
+    return computed === employee.pinHash;
+  }
+  return false;
+}
+
+export async function verifyAdminPin(
+  settings: StoreSettings,
+  rawPin: string
+): Promise<boolean> {
+  const cleaned = rawPin.trim();
+  if (!cleaned) return false;
+  if (settings.adminPin && cleaned === settings.adminPin) {
+    return true;
+  }
+  if (settings.adminPinHash) {
+    const computed = await hashPin('admin', cleaned);
+    return computed === settings.adminPinHash;
+  }
+  return false;
+}
 
 export function haversineDistanceMeters(
   lat1: number,
@@ -268,8 +324,12 @@ export async function stampSelfieFromVideo(params: {
   lng: number;
 }): Promise<{ dataUrl: string; blob: Blob }> {
   const { video, employeeName, actionLabel, distanceMeters, lat, lng } = params;
-  const width = video.videoWidth || 720;
-  const height = video.videoHeight || 960;
+  const rawW = video.videoWidth || 720;
+  const rawH = video.videoHeight || 960;
+  const maxWidth = 640;
+  const scale = rawW > maxWidth ? maxWidth / rawW : 1;
+  const width = Math.round(rawW * scale);
+  const height = Math.round(rawH * scale);
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -291,7 +351,7 @@ export async function stampSelfieFromVideo(params: {
   const distText = `ระยะห่างจากร้าน ${Math.round(distanceMeters)} ม. (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
 
   // Bottom dark gradient scrim for crisp legibility
-  const barHeight = Math.max(108, Math.round(height * 0.2));
+  const barHeight = Math.max(96, Math.round(height * 0.22));
   const grad = ctx.createLinearGradient(0, height - barHeight - 24, 0, height);
   grad.addColorStop(0, 'rgba(24, 18, 14, 0)');
   grad.addColorStop(0.3, 'rgba(24, 18, 14, 0.72)');
@@ -299,9 +359,9 @@ export async function stampSelfieFromVideo(params: {
   ctx.fillStyle = grad;
   ctx.fillRect(0, height - barHeight - 24, width, barHeight + 24);
 
-  const padX = Math.max(18, Math.round(width * 0.04));
-  const fontSizeLg = Math.max(16, Math.round(width * 0.032));
-  const fontSizeSm = Math.max(13, Math.round(width * 0.024));
+  const padX = Math.max(16, Math.round(width * 0.04));
+  const fontSizeLg = Math.max(15, Math.round(width * 0.033));
+  const fontSizeSm = Math.max(12, Math.round(width * 0.025));
 
   ctx.fillStyle = '#FAF7F2';
   ctx.font = `600 ${fontSizeLg}px "Noto Sans Thai", sans-serif`;
@@ -313,12 +373,12 @@ export async function stampSelfieFromVideo(params: {
   ctx.fillText(`เวลา: ${dateText}`, padX, height - barHeight + fontSizeLg + fontSizeSm * 2 + 28);
   ctx.fillText(distText, padX, height - barHeight + fontSizeLg + fontSizeSm * 3 + 38);
 
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
       (b) => (b ? resolve(b) : reject(new Error('แปลงไฟล์รูปภาพไม่สำเร็จ'))),
       'image/jpeg',
-      0.84
+      0.72
     );
   });
 

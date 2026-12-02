@@ -1,0 +1,217 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything unless explicitly matched below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'sa.ploen2026@gmail.com';
+    }
+
+    function isValidPublicStoreConfig(data) {
+      return data.keys().hasAll([
+          'storeName', 'storeLat', 'storeLng', 'radiusMeters',
+          'workStartTime', 'workEndTime', 'lateAfterTime',
+          'adminPinHash', 'employees', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'storeName', 'storeLat', 'storeLng', 'radiusMeters',
+          'workStartTime', 'workEndTime', 'lateAfterTime',
+          'adminPinHash', 'employees', 'updatedAt'
+        ])
+        && data.storeName is string && data.storeName.size() > 0 && data.storeName.size() <= 120
+        && data.storeLat is number && data.storeLng is number
+        && data.radiusMeters is number && data.radiusMeters >= 1 && data.radiusMeters <= 5000
+        && data.workStartTime is string && data.workStartTime.size() == 5 && data.workStartTime.matches('^\\d{2}:\\d{2}$')
+        && data.workEndTime is string && data.workEndTime.size() == 5 && data.workEndTime.matches('^\\d{2}:\\d{2}$')
+        && data.lateAfterTime is string && data.lateAfterTime.size() == 5 && data.lateAfterTime.matches('^\\d{2}:\\d{2}$')
+        && data.adminPinHash is string && data.adminPinHash.size() > 0 && data.adminPinHash.size() <= 128
+        && data.employees is list && data.employees.size() <= 100
+        && (data.employees.size() == 0 || (
+          data.employees[0] is map
+          && data.employees[0].id is string && data.employees[0].id.size() <= 128
+          && data.employees[0].name is string && data.employees[0].name.size() <= 120
+          && data.employees[0].pinHash is string && data.employees[0].pinHash.size() <= 128
+        ))
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidPrivateStoreConfig(data) {
+      return data.keys().hasAll([
+          'adminPin', 'ownerEmail', 'spreadsheetId', 'driveFolderId', 'employees', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'adminPin', 'ownerEmail', 'spreadsheetId', 'driveFolderId', 'employees', 'updatedAt'
+        ])
+        && data.adminPin is string && data.adminPin.size() >= 4 && data.adminPin.size() <= 20
+        && data.ownerEmail is string && data.ownerEmail.size() <= 200
+        && data.spreadsheetId is string && data.spreadsheetId.size() <= 200
+        && data.driveFolderId is string && data.driveFolderId.size() <= 200
+        && data.employees is list && data.employees.size() <= 100
+        && (data.employees.size() == 0 || (data.employees[0] is map && data.employees[0].id is string && data.employees[0].id.size() <= 128))
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidAttendanceRecord(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'date', 'employeeId', 'employeeName',
+          'checkInTime', 'checkInCoords', 'checkInDistance',
+          'lateStatus', 'lateMinutes',
+          'checkOutTime', 'checkOutCoords', 'checkOutDistance',
+          'totalHours', 'checkInPhotoUrl', 'checkOutPhotoUrl',
+          'recordType', 'note'
+        ])
+        && data.keys().hasOnly([
+          'id', 'date', 'employeeId', 'employeeName',
+          'checkInTime', 'checkInCoords', 'checkInDistance',
+          'lateStatus', 'lateMinutes',
+          'checkOutTime', 'checkOutCoords', 'checkOutDistance',
+          'totalHours', 'checkInPhotoUrl', 'checkOutPhotoUrl',
+          'recordType', 'note'
+        ])
+        && data.id is string && data.id == recordId && isValidId(data.id)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.employeeId is string && data.employeeId.size() > 0 && data.employeeId.size() <= 128
+        && data.employeeName is string && data.employeeName.size() > 0 && data.employeeName.size() <= 120
+        && data.checkInTime is string && data.checkInTime.size() > 0 && data.checkInTime.size() <= 20
+        && data.checkInCoords is string && data.checkInCoords.size() <= 120
+        && (data.checkInDistance == null || (data.checkInDistance is number && data.checkInDistance >= 0))
+        && data.lateStatus is string && data.lateStatus.size() > 0 && data.lateStatus.size() <= 60
+        && data.lateMinutes is number && data.lateMinutes >= 0 && data.lateMinutes <= 1440
+        && data.checkOutTime is string && data.checkOutTime.size() <= 20
+        && data.checkOutCoords is string && data.checkOutCoords.size() <= 120
+        && (data.checkOutDistance == null || (data.checkOutDistance is number && data.checkOutDistance >= 0))
+        && (data.totalHours == null || (data.totalHours is number && data.totalHours >= 0 && data.totalHours <= 24))
+        && data.checkInPhotoUrl is string && data.checkInPhotoUrl.size() <= 350000
+        && data.checkOutPhotoUrl is string && data.checkOutPhotoUrl.size() <= 350000
+        && data.recordType in ['work', 'absent']
+        && data.note is string && data.note.size() <= 500;
+    }
+
+    function isEmployeeCheckoutAction() {
+      return existing().recordType == 'work'
+        && existing().checkOutTime == ''
+        && incoming().id == existing().id
+        && incoming().date == existing().date
+        && incoming().employeeId == existing().employeeId
+        && incoming().employeeName == existing().employeeName
+        && incoming().checkInTime == existing().checkInTime
+        && incoming().checkInCoords == existing().checkInCoords
+        && incoming().checkInDistance == existing().checkInDistance
+        && incoming().lateStatus == existing().lateStatus
+        && incoming().lateMinutes == existing().lateMinutes
+        && incoming().checkInPhotoUrl == existing().checkInPhotoUrl
+        && incoming().recordType == existing().recordType
+        && incoming().note == existing().note
+        && incoming().checkOutTime.size() > 0
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'checkOutTime', 'checkOutCoords', 'checkOutDistance', 'totalHours', 'checkOutPhotoUrl'
+        ]);
+    }
+
+    function isValidLeaveRequest(data, leaveId) {
+      return data.keys().hasAll([
+          'id', 'submittedAt', 'employeeId', 'employeeName',
+          'leaveType', 'durationMode', 'durationModeLabel',
+          'startDate', 'endDate', 'dateRangeLabel', 'timeRangeLabel',
+          'amountLabel', 'amountHours', 'amountDays',
+          'reason', 'evidenceUrl', 'status', 'reviewerNote'
+        ])
+        && data.keys().hasOnly([
+          'id', 'submittedAt', 'employeeId', 'employeeName',
+          'leaveType', 'durationMode', 'durationModeLabel',
+          'startDate', 'endDate', 'dateRangeLabel', 'timeRangeLabel',
+          'amountLabel', 'amountHours', 'amountDays',
+          'reason', 'evidenceUrl', 'status', 'reviewerNote'
+        ])
+        && data.id is string && data.id == leaveId && isValidId(data.id)
+        && data.submittedAt is string && data.submittedAt.size() > 0 && data.submittedAt.size() <= 40
+        && data.employeeId is string && data.employeeId.size() > 0 && data.employeeId.size() <= 128
+        && data.employeeName is string && data.employeeName.size() > 0 && data.employeeName.size() <= 120
+        && data.leaveType in ['ลากิจ', 'ลาป่วย', 'ลาพักร้อน']
+        && data.durationMode in ['full_day', 'half_day', 'hourly']
+        && data.durationModeLabel is string && data.durationModeLabel.size() > 0 && data.durationModeLabel.size() <= 60
+        && data.startDate is string && data.startDate.size() <= 20
+        && data.endDate is string && data.endDate.size() <= 20
+        && data.dateRangeLabel is string && data.dateRangeLabel.size() <= 120
+        && data.timeRangeLabel is string && data.timeRangeLabel.size() <= 120
+        && data.amountLabel is string && data.amountLabel.size() <= 60
+        && data.amountHours is number && data.amountHours >= 0 && data.amountHours <= 1000
+        && data.amountDays is number && data.amountDays >= 0 && data.amountDays <= 365
+        && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 1000
+        && data.evidenceUrl is string && data.evidenceUrl.size() <= 350000
+        && data.status in ['รออนุมัติ', 'อนุมัติแล้ว', 'ไม่อนุมัติ']
+        && data.reviewerNote is string && data.reviewerNote.size() <= 500;
+    }
+
+    // Health check endpoint
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Store configuration: split public non-PII config vs private owner PII/secrets
+    match /stores/saploen_public {
+      allow get: if true;
+      allow create, update: if isVerifiedOwner() && isValidPublicStoreConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /stores/saploen_private {
+      allow get: if isVerifiedOwner();
+      allow create, update: if isVerifiedOwner() && isValidPrivateStoreConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Attendance logs: real-time sync between kiosk/employee phones and owner dashboard
+    match /attendance_logs/{recordId} {
+      allow get: if isValidId(recordId);
+      allow list: if true;
+      allow create: if isValidId(recordId)
+        && isValidAttendanceRecord(incoming(), recordId)
+        && (
+          isVerifiedOwner()
+          || (incoming().recordType == 'work' && incoming().checkOutTime == '')
+        );
+      allow update: if isValidId(recordId)
+        && isValidAttendanceRecord(incoming(), recordId)
+        && (isVerifiedOwner() || isEmployeeCheckoutAction());
+      allow delete: if isValidId(recordId) && isVerifiedOwner();
+    }
+
+    // Leave requests: employees create pending requests; only verified owner approves/rejects/deletes
+    match /leave_requests/{leaveId} {
+      allow get: if isValidId(leaveId);
+      allow list: if true;
+      allow create: if isValidId(leaveId)
+        && isValidLeaveRequest(incoming(), leaveId)
+        && incoming().status == 'รออนุมัติ'
+        && incoming().reviewerNote == '';
+      allow update: if isValidId(leaveId)
+        && isVerifiedOwner()
+        && isValidLeaveRequest(incoming(), leaveId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNote']);
+      allow delete: if isValidId(leaveId) && isVerifiedOwner();
+    }
+  }
+}

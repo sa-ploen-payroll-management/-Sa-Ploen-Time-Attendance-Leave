@@ -3,7 +3,8 @@ export type AppTab = 'checkin' | 'leave' | 'history' | 'admin' | 'settings';
 export interface Employee {
   id: string;
   name: string;
-  pin: string; // 4-digit PIN
+  pin: string; // 4-digit PIN (owner-only; empty on public devices)
+  pinHash?: string; // SHA-256 hash of employeeId:pin for employee verification
   role: string;
   email: string;
   active: boolean;
@@ -17,7 +18,8 @@ export interface StoreSettings {
   workStartTime: string; // HH:mm e.g. "10:00"
   workEndTime: string; // HH:mm e.g. "20:00"
   lateAfterTime: string; // HH:mm e.g. "10:01"
-  adminPin: string;
+  adminPin: string; // Owner-only; empty on public devices when loaded from public config
+  adminPinHash?: string;
   ownerEmail: string;
   spreadsheetId: string;
   driveFolderId: string;

@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarDays, Eye, History, Lock, UserCheck } from 'lucide-react';
 import { AttendanceRecord, LeaveRequest, StoreSettings } from '../types/app';
-import { formatHoursLabel, formatThaiDateFromKey, getLocalMonthKey } from '../utils/geoAndTime';
+import {
+  formatHoursLabel,
+  formatThaiDateFromKey,
+  getLocalMonthKey,
+  verifyEmployeePin,
+} from '../utils/geoAndTime';
 
 interface MyHistoryViewProps {
   settings: StoreSettings;
@@ -36,12 +41,13 @@ export const MyHistoryView: React.FC<MyHistoryViewProps> = ({
   const isVerified =
     selectedEmployee !== null && verifiedEmployeeId === selectedEmployee.id;
 
-  const handlePinChange = (value: string) => {
+  const handlePinChange = async (value: string) => {
     const cleaned = value.replace(/\D/g, '').slice(0, 4);
     setPinInput(cleaned);
     setPinError('');
     if (cleaned.length === 4 && selectedEmployee) {
-      if (cleaned === selectedEmployee.pin) {
+      const ok = await verifyEmployeePin(selectedEmployee, cleaned);
+      if (ok) {
         setVerifiedEmployeeId(selectedEmployee.id);
       } else {
         setVerifiedEmployeeId(null);

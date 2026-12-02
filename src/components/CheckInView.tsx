@@ -27,6 +27,7 @@ import {
   getLocalTimeHHMM,
   getLocalTimeHHMMSS,
   haversineDistanceMeters,
+  verifyEmployeePin,
 } from '../utils/geoAndTime';
 import { StoreMapView } from './StoreMapView';
 import { LiveSelfieModal } from './LiveSelfieModal';
@@ -155,12 +156,13 @@ export const CheckInView: React.FC<CheckInViewProps> = ({
   const isPinVerified =
     selectedEmployee !== null && verifiedEmployeeId === selectedEmployee.id;
 
-  const handlePinChange = (value: string) => {
+  const handlePinChange = async (value: string) => {
     const cleaned = value.replace(/\D/g, '').slice(0, 4);
     setPinInput(cleaned);
     setPinError('');
     if (cleaned.length === 4 && selectedEmployee) {
-      if (cleaned === selectedEmployee.pin) {
+      const ok = await verifyEmployeePin(selectedEmployee, cleaned);
+      if (ok) {
         setVerifiedEmployeeId(selectedEmployee.id);
         setPinError('');
       } else {

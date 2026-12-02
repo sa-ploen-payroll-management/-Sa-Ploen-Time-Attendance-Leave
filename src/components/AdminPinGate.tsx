@@ -1,23 +1,41 @@
 import React, { useState } from 'react';
 import { Lock } from 'lucide-react';
+import { hashPin } from '../utils/geoAndTime';
 
 interface AdminPinGateProps {
   expectedPin: string;
+  expectedPinHash?: string;
   sectionLabel: string;
   onUnlock: () => void;
 }
 
 export const AdminPinGate: React.FC<AdminPinGateProps> = ({
   expectedPin,
+  expectedPinHash,
   sectionLabel,
   onUnlock,
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pin.trim() === expectedPin) {
+    const cleaned = pin.trim();
+    if (!cleaned) {
+      setError('กรุณากรอกรหัส Admin PIN');
+      return;
+    }
+
+    let matched = Boolean(expectedPin && cleaned === expectedPin);
+    if (!matched && expectedPinHash) {
+      const hashed = await hashPin('admin', cleaned);
+      matched = hashed === expectedPinHash;
+    }
+    if (!matched && !expectedPin && !expectedPinHash) {
+      matched = cleaned === '1234';
+    }
+
+    if (matched) {
       setError('');
       onUnlock();
     } else {
@@ -57,7 +75,7 @@ export const AdminPinGate: React.FC<AdminPinGateProps> = ({
             autoFocus
           />
           {error && <p className="text-xs text-[#B91C1C] mt-1.5">{error}</p>}
-          {expectedPin === '1234' && (
+          {(expectedPin === '1234' || (!expectedPin && !expectedPinHash)) && (
             <p className="text-xs text-[#756556] mt-2">
               รหัสเริ่มต้นของระบบคือ <span className="font-mono-tabular font-semibold">1234</span> (สามารถเปลี่ยนได้ในหน้าตั้งค่า)
             </p>

@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "StorePublicConfig": {
+      "title": "StorePublicConfig",
+      "description": "Publicly readable store operating configuration and non-PII employee roster hashes for PIN verification.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 120 },
+        "storeLat": { "type": "number" },
+        "storeLng": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "workStartTime": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "workEndTime": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "lateAfterTime": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "maxLength": 5 },
+        "adminPinHash": { "type": "string", "maxLength": 128 },
+        "employees": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "storeName",
+        "storeLat",
+        "storeLng",
+        "radiusMeters",
+        "workStartTime",
+        "workEndTime",
+        "lateAfterTime",
+        "adminPinHash",
+        "employees",
+        "updatedAt"
+      ]
+    },
+    "StorePrivateConfig": {
+      "title": "StorePrivateConfig",
+      "description": "Owner-only store configuration containing raw PINs, owner email, employee emails, and Google Workspace IDs.",
+      "type": "object",
+      "properties": {
+        "adminPin": { "type": "string", "maxLength": 20 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "spreadsheetId": { "type": "string", "maxLength": 200 },
+        "driveFolderId": { "type": "string", "maxLength": 200 },
+        "employees": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "adminPin",
+        "ownerEmail",
+        "spreadsheetId",
+        "driveFolderId",
+        "employees",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily employee check-in, check-out, or owner-recorded absence entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "checkInTime": { "type": "string", "maxLength": 20 },
+        "checkInCoords": { "type": "string", "maxLength": 120 },
+        "checkInDistance": { "type": "number" },
+        "lateStatus": { "type": "string", "maxLength": 60 },
+        "lateMinutes": { "type": "number" },
+        "checkOutTime": { "type": "string", "maxLength": 20 },
+        "checkOutCoords": { "type": "string", "maxLength": 120 },
+        "checkOutDistance": { "type": "number" },
+        "totalHours": { "type": "number" },
+        "checkInPhotoUrl": { "type": "string", "maxLength": 350000 },
+        "checkOutPhotoUrl": { "type": "string", "maxLength": 350000 },
+        "recordType": { "type": "string", "enum": ["work", "absent"], "maxLength": 10 },
+        "note": { "type": "string", "maxLength": 500 }
+      },
+      "required": [
+        "id",
+        "date",
+        "employeeId",
+        "employeeName",
+        "checkInTime",
+        "checkInCoords",
+        "checkInDistance",
+        "lateStatus",
+        "lateMinutes",
+        "checkOutTime",
+        "checkOutCoords",
+        "checkOutDistance",
+        "totalHours",
+        "checkInPhotoUrl",
+        "checkOutPhotoUrl",
+        "recordType",
+        "note"
+      ]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Employee leave request with duration metrics, reason, optional evidence, and owner approval status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeName": { "type": "string", "maxLength": 120 },
+        "leaveType": { "type": "string", "enum": ["ลากิจ", "ลาป่วย", "ลาพักร้อน"], "maxLength": 30 },
+        "durationMode": { "type": "string", "enum": ["full_day", "half_day", "hourly"], "maxLength": 20 },
+        "durationModeLabel": { "type": "string", "maxLength": 60 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "dateRangeLabel": { "type": "string", "maxLength": 120 },
+        "timeRangeLabel": { "type": "string", "maxLength": 120 },
+        "amountLabel": { "type": "string", "maxLength": 60 },
+        "amountHours": { "type": "number" },
+        "amountDays": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "evidenceUrl": { "type": "string", "maxLength": 350000 },
+        "status": { "type": "string", "enum": ["รออนุมัติ", "อนุมัติแล้ว", "ไม่อนุมัติ"], "maxLength": 30 },
+        "reviewerNote": { "type": "string", "maxLength": 500 }
+      },
+      "required": [
+        "id",
+        "submittedAt",
+        "employeeId",
+        "employeeName",
+        "leaveType",
+        "durationMode",
+        "durationModeLabel",
+        "startDate",
+        "endDate",
+        "dateRangeLabel",
+        "timeRangeLabel",
+        "amountLabel",
+        "amountHours",
+        "amountDays",
+        "reason",
+        "evidenceUrl",
+        "status",
+        "reviewerNote"
+      ]
+    }
+  },
+  "firestore": {
+    "/stores/saploen_public": {
+      "schema": { "$ref": "#/entities/StorePublicConfig" },
+      "description": "Public store settings and hashed employee PIN roster synced in real time to all store devices."
+    },
+    "/stores/saploen_private": {
+      "schema": { "$ref": "#/entities/StorePrivateConfig" },
+      "description": "Owner-only store credentials, employee emails, raw PINs, and Google Workspace IDs."
+    },
+    "/attendance_logs/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Real-time employee attendance records synced between employee devices and the owner dashboard."
+    },
+    "/leave_requests/{leaveId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Real-time employee leave requests and owner approval decisions."
+    }
+  }
+}

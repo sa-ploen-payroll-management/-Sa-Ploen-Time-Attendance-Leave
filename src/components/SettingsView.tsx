@@ -102,6 +102,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return (
       <AdminPinGate
         expectedPin={settings.adminPin}
+        expectedPinHash={settings.adminPinHash}
         sectionLabel="หน้าตั้งค่าระบบร้าน (เฉพาะเจ้าของร้าน)"
         onUnlock={onUnlockAdmin}
       />
@@ -230,7 +231,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       return;
     }
 
-    if (!committedDraft.adminPin || committedDraft.adminPin.trim().length < 4) {
+    const hasPinOrHash =
+      (committedDraft.adminPin && committedDraft.adminPin.trim().length >= 4) ||
+      Boolean(committedDraft.adminPinHash);
+    if (!hasPinOrHash) {
       setFormMsg('รหัส Admin PIN ต้องมีความยาวอย่างน้อย 4 ตัวอักษร');
       return;
     }
@@ -244,7 +248,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
     setDraft(updated);
     await onSaveSettings(updated);
-    setFormMsg('บันทึกการตั้งค่าร้านเรียบร้อยแล้ว');
+    setFormMsg(
+      googleUser
+        ? 'บันทึกการตั้งค่าร้านและซิงค์ขึ้นระบบกลาง Real-time เรียบร้อยแล้ว'
+        : 'บันทึกในเครื่องนี้แล้ว (กด Sign in with Google ด้านบนเพื่อซิงค์ขึ้นระบบกลางให้พนักงานทุกเครื่องเห็น)'
+    );
   };
 
   return (
@@ -285,6 +293,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           )}
         </div>
+
+        {!googleUser && (
+          <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] leading-relaxed">
+            <strong>สำคัญสำหรับการซิงค์ข้ามเครื่องแบบ Real-time:</strong> กรุณากด{' '}
+            <strong>Sign in with Google ({settings.ownerEmail})</strong> อย่างน้อย 1 ครั้งบนเครื่องเจ้าของร้าน
+            เพื่อส่งรายชื่อพนักงาน การตั้งค่า และเชื่อมฐานข้อมูลกลางให้มือถือของพนักงานทุกคนเห็นข้อมูลตรงกันทันที
+          </div>
+        )}
 
         {isGoogleConnected && (
           <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -696,7 +712,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <span className="text-xs text-[#756556]">· {emp.role}</span>
                     </div>
                     <div className="text-xs text-[#756556] font-mono-tabular">
-                      PIN: {emp.pin} {emp.email ? `· ${emp.email}` : ''}
+                      PIN: {emp.pin ? emp.pin : '•••• (Sign in Google เพื่อดู)'}{' '}
+                      {emp.email ? `· ${emp.email}` : ''}
                     </div>
                   </div>
 
