@@ -199,18 +199,19 @@ service cloud.firestore {
       allow delete: if isValidId(recordId) && isVerifiedOwner();
     }
 
-    // Leave requests: employees create pending requests; only verified owner approves/rejects/deletes
+    // Leave requests: employees create pending requests; only verified owner creates/edits/approves/deletes
     match /leave_requests/{leaveId} {
       allow get: if isValidId(leaveId);
       allow list: if true;
       allow create: if isValidId(leaveId)
         && isValidLeaveRequest(incoming(), leaveId)
-        && incoming().status == 'รออนุมัติ'
-        && incoming().reviewerNote == '';
+        && (
+          isVerifiedOwner()
+          || (incoming().status == 'รออนุมัติ' && incoming().reviewerNote == '')
+        );
       allow update: if isValidId(leaveId)
         && isVerifiedOwner()
-        && isValidLeaveRequest(incoming(), leaveId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNote']);
+        && isValidLeaveRequest(incoming(), leaveId);
       allow delete: if isValidId(leaveId) && isVerifiedOwner();
     }
   }

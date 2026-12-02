@@ -423,6 +423,26 @@ export async function reviewLeaveInFirestore(
   }
 }
 
+export async function ownerSaveLeaveInFirestore(leave: LeaveRequest): Promise<void> {
+  const payload = buildLeavePayload(leave);
+  const path = `leave_requests/${payload.id}`;
+  try {
+    await setDoc(doc(db, 'leave_requests', payload.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteLeaveInFirestore(leaveId: string): Promise<void> {
+  const id = sanitizeId(leaveId, 'lv');
+  const path = `leave_requests/${id}`;
+  try {
+    await deleteDoc(doc(db, 'leave_requests', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function seedStoreIfMissingInFirestore(
   settings: StoreSettings,
   localAttendance: AttendanceRecord[],

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   AlertCircle,
+  CalendarDays,
   Check,
   Clock,
   Copy,
@@ -21,11 +22,16 @@ import {
 import {
   AttendanceRecord,
   Employee,
+  HalfDayPeriod,
+  LeaveDurationMode,
   LeaveRequest,
+  LeaveStatus,
+  LeaveType,
   StoreSettings,
 } from '../types/app';
 import {
   calculateLateStatus,
+  calculateLeaveMetrics,
   calculateWorkingHours,
   exportAttendanceCsv,
   exportAttendanceExcel,
@@ -68,6 +74,25 @@ interface AdminDashboardViewProps {
     note: string;
   }) => Promise<void>;
   onDeleteAttendance: (record: AttendanceRecord) => Promise<void>;
+  onSaveManualLeave: (payload: {
+    editingLeaveId?: string;
+    employee: Employee;
+    leaveType: LeaveType;
+    durationMode: LeaveDurationMode;
+    durationModeLabel: string;
+    startDate: string;
+    endDate: string;
+    dateRangeLabel: string;
+    timeRangeLabel: string;
+    amountLabel: string;
+    amountHours: number;
+    amountDays: number;
+    reason: string;
+    status: LeaveStatus;
+    reviewerNote: string;
+    notifyEmployeeEmail?: boolean;
+  }) => Promise<void>;
+  onDeleteLeave: (leave: LeaveRequest) => Promise<void>;
   onViewPhoto: (url: string, title: string) => void;
 }
 
@@ -99,6 +124,8 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   onMarkAbsent,
   onSaveManualAttendance,
   onDeleteAttendance,
+  onSaveManualLeave,
+  onDeleteLeave,
   onViewPhoto,
 }) => {
   const [periodMode, setPeriodMode] = useState<'daily' | 'monthly'>('daily');
@@ -126,6 +153,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [reviewEmails, setReviewEmails] = useState<Record<string, string>>({});
   const [copiedLink, setCopiedLink] = useState(false);
 
+  // Leave History & Add / Edit Leave Modal state
+  const [leaveStatusFilter, setLeaveStatusFilter] = useState<'all' | LeaveStatus>('all');
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [editingLeave, setEditingLeave] = useState<LeaveRequest | null>(null);
+  const [leaveEmpId, setLeaveEmpId] = useState('');
+  const [leaveTypeInput, setLeaveTypeInput] = useState<LeaveType>('ลากิจ');
+  const [leaveModeInput, setLeaveModeInput] = useState<LeaveDurationMode>('full_day');
+  const [leaveStartDate, setLeaveStartDate] = useState(() => getLocalDateKey());
+  const [leaveEndDate, setLeaveEndDate] = useState(() => getLocalDateKey());
+  const [leaveHalfPeriod, setLeaveHalfPeriod] = useState<HalfDayPeriod>('morning');
+  const [leaveHourlyStart, setLeaveHourlyStart] = useState('13:00');
+  const [leaveHourlyEnd, setLeaveHourlyEnd] = useState('15:30');
+  const [leaveStatusInput, setLeaveStatusInput] = useState<LeaveStatus>('อนุมัติแล้ว');
+  const [leaveReasonInput, setLeaveReasonInput] = useState('');
+  const [leaveReviewerNoteInput, setLeaveReviewerNoteInput] = useState('');
+  const [leaveNotifyEmail, setLeaveNotifyEmail] = useState(false);
+  const [leaveModalError, setLeaveModalError] = useState('');
+
   const filteredAttendance = useMemo(() => {
     return attendance
       .filter((r) => {
@@ -141,17 +186,24 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   }, [attendance, periodMode, selectedDate, selectedMonth, employeeFilter]);
 
   const filteredLeaves = useMemo(() => {
-    return leaves.filter((l) => {
-      const dateStr = l.startDate || l.submittedAt.slice(0, 10);
-      const matchPeriod =
-        periodMode === 'daily'
-          ? dateStr === selectedDate || l.submittedAt.startsWith(selectedDate)
-          : dateStr.startsWith(selectedMonth) || l.submittedAt.startsWith(selectedMonth);
-      const matchEmp =
-        employeeFilter === 'all' ? true : l.employeeId === employeeFilter;
-      return matchPeriod && matchEmp;
-    });
+    return leaves
+      .filter((l) => {
+        const dateStr = l.startDate || l.submittedAt.slice(0, 10);
+        const matchPeriod =
+          periodMode === 'daily'
+            ? dateStr === selectedDate || l.submittedAt.startsWith(selectedDate)
+            : dateStr.startsWith(selectedMonth) || l.submittedAt.startsWith(selectedMonth);
+        const matchEmp =
+          employeeFilter === 'all' ? true : l.employeeId === employeeFilter;
+        return matchPeriod && matchEmp;
+      })
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
   }, [leaves, periodMode, selectedDate, selectedMonth, employeeFilter]);
+
+  const displayedLeaves = useMemo(() => {
+    if (leaveStatusFilter === 'all') return filteredLeaves;
+    return filteredLeaves.filter((l) => l.status === leaveStatusFilter);
+  }, [filteredLeaves, leaveStatusFilter]);
 
   const pendingLeaves = useMemo(
     () =>
@@ -383,6 +435,152 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
       lateMinutes: manualPreview.lateMinutes,
       totalHours: manualPreview.totalHours,
       note: noteText,
+    });
+  };
+
+  const openCreateLeaveModal = () => {
+    const defaultEmpId =
+      employeeFilter !== 'all'
+        ? employeeFilter
+        : settings.employees[0]?.id || '';
+    const defaultDate = periodMode === 'daily' ? selectedDate : getLocalDateKey();
+    setEditingLeave(null);
+    setLeaveEmpId(defaultEmpId);
+    setLeaveTypeInput('ลากิจ');
+    setLeaveModeInput('full_day');
+    setLeaveStartDate(defaultDate);
+    setLeaveEndDate(defaultDate);
+    setLeaveHalfPeriod('morning');
+    setLeaveHourlyStart('13:00');
+    setLeaveHourlyEnd('15:30');
+    setLeaveStatusInput('อนุมัติแล้ว');
+    setLeaveReasonInput('');
+    setLeaveReviewerNoteInput('เจ้าของร้านบันทึกข้อมูลการลาให้');
+    setLeaveNotifyEmail(false);
+    setLeaveModalError('');
+    setShowLeaveModal(true);
+  };
+
+  const openEditLeaveModal = (lv: LeaveRequest) => {
+    const fallbackDate = /^\d{4}-\d{2}-\d{2}/.test(lv.submittedAt)
+      ? lv.submittedAt.slice(0, 10)
+      : getLocalDateKey();
+    const startD = /^\d{4}-\d{2}-\d{2}$/.test(lv.startDate)
+      ? lv.startDate
+      : fallbackDate;
+    const endD = /^\d{4}-\d{2}-\d{2}$/.test(lv.endDate) ? lv.endDate : startD;
+
+    setEditingLeave(lv);
+    setLeaveEmpId(lv.employeeId);
+    setLeaveTypeInput(lv.leaveType);
+    setLeaveModeInput(lv.durationMode);
+    setLeaveStartDate(startD);
+    setLeaveEndDate(endD);
+
+    if (lv.durationMode === 'half_day') {
+      setLeaveHalfPeriod(
+        lv.timeRangeLabel.includes('บ่าย') ? 'afternoon' : 'morning'
+      );
+    } else {
+      setLeaveHalfPeriod('morning');
+    }
+
+    if (lv.durationMode === 'hourly') {
+      const m = lv.timeRangeLabel.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/);
+      setLeaveHourlyStart(m ? m[1] : '13:00');
+      setLeaveHourlyEnd(m ? m[2] : '15:30');
+    } else {
+      setLeaveHourlyStart('13:00');
+      setLeaveHourlyEnd('15:30');
+    }
+
+    setLeaveStatusInput(lv.status);
+    setLeaveReasonInput(lv.reason || '');
+    setLeaveReviewerNoteInput(lv.reviewerNote || '');
+    setLeaveNotifyEmail(false);
+    setLeaveModalError('');
+    setShowLeaveModal(true);
+  };
+
+  const manualLeaveMetrics = useMemo(
+    () =>
+      calculateLeaveMetrics({
+        mode: leaveModeInput,
+        startDate: leaveStartDate,
+        endDate: leaveModeInput === 'full_day' ? leaveEndDate : leaveStartDate,
+        halfDayPeriod: leaveHalfPeriod,
+        hourlyStart: leaveHourlyStart,
+        hourlyEnd: leaveHourlyEnd,
+        workStartTime: settings.workStartTime,
+        workEndTime: settings.workEndTime,
+      }),
+    [
+      leaveModeInput,
+      leaveStartDate,
+      leaveEndDate,
+      leaveHalfPeriod,
+      leaveHourlyStart,
+      leaveHourlyEnd,
+      settings.workStartTime,
+      settings.workEndTime,
+    ]
+  );
+
+  const selectedLeaveModalEmp = useMemo(
+    () => settings.employees.find((e) => e.id === leaveEmpId) || null,
+    [settings.employees, leaveEmpId]
+  );
+
+  const handleManualLeaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLeaveModalError('');
+
+    const matchedEmp =
+      selectedLeaveModalEmp ||
+      (editingLeave
+        ? {
+            id: editingLeave.employeeId,
+            name: editingLeave.employeeName,
+            pin: '',
+            role: 'พนักงาน',
+            email: '',
+            active: true,
+          }
+        : null);
+
+    if (!matchedEmp) {
+      setLeaveModalError('กรุณาเลือกพนักงาน');
+      return;
+    }
+    if (!manualLeaveMetrics.isValid) {
+      setLeaveModalError(manualLeaveMetrics.error || 'กรุณาตรวจสอบวันที่และช่วงเวลาการลา');
+      return;
+    }
+    if (!leaveReasonInput.trim()) {
+      setLeaveModalError('กรุณากรอกเหตุผลการลา');
+      return;
+    }
+
+    setShowLeaveModal(false);
+
+    await onSaveManualLeave({
+      editingLeaveId: editingLeave?.id,
+      employee: matchedEmp,
+      leaveType: leaveTypeInput,
+      durationMode: leaveModeInput,
+      durationModeLabel: manualLeaveMetrics.durationModeLabel,
+      startDate: leaveStartDate,
+      endDate: leaveModeInput === 'full_day' ? leaveEndDate : leaveStartDate,
+      dateRangeLabel: manualLeaveMetrics.dateRangeLabel,
+      timeRangeLabel: manualLeaveMetrics.timeRangeLabel,
+      amountLabel: manualLeaveMetrics.amountLabel,
+      amountHours: manualLeaveMetrics.amountHours,
+      amountDays: manualLeaveMetrics.amountDays,
+      reason: leaveReasonInput.trim(),
+      status: leaveStatusInput,
+      reviewerNote: leaveReviewerNoteInput.trim(),
+      notifyEmployeeEmail:
+        leaveNotifyEmail && Boolean(matchedEmp.email) && isGoogleConnected,
     });
   };
 
@@ -936,6 +1134,178 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         )}
       </section>
 
+      {/* Leave History & Management (Owner Edit / Add / Delete) */}
+      <section className="bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <CalendarDays className="w-4 h-4 text-[#8B6F4E]" />
+              <h3 className="text-base font-semibold text-[#2C221A]">
+                ประวัติการลาทั้งหมดและแก้ไขข้อมูลการลา ({displayedLeaves.length})
+              </h3>
+            </div>
+            <p className="text-xs text-[#756556] mt-0.5">
+              ช่วงข้อมูล:{' '}
+              {periodMode === 'daily'
+                ? formatThaiDateFromKey(selectedDate)
+                : `เดือน ${selectedMonth}`}{' '}
+              · เจ้าของร้านสามารถกด “แก้ไข” เพื่อปรับวันที่ ประเภท จำนวนชั่วโมง หรือสถานะได้
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center p-1 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF]">
+              {(
+                [
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'รออนุมัติ', label: 'รออนุมัติ' },
+                  { id: 'อนุมัติแล้ว', label: 'อนุมัติแล้ว' },
+                  { id: 'ไม่อนุมัติ', label: 'ไม่อนุมัติ' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setLeaveStatusFilter(st.id)}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    leaveStatusFilter === st.id
+                      ? 'bg-[#8B6F4E] text-white'
+                      : 'text-[#5C4430] hover:bg-[#F3ECE2]'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={openCreateLeaveModal}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#8B6F4E] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5 text-[#8B6F4E]" />
+              <span>เพิ่มการลาให้พนักงาน</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportLeaveCsv(
+                  displayedLeaves,
+                  `saploen-leaves-${periodMode === 'daily' ? selectedDate : selectedMonth}`
+                )
+              }
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D7CBB9] bg-white hover:bg-[#FAF7F2] text-[#5C4430] text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {displayedLeaves.length === 0 ? (
+          <div className="p-8 rounded-xl bg-[#FAF7F2] border border-dashed border-[#D7CBB9] text-center space-y-1">
+            <p className="text-sm font-medium text-[#2C221A]">
+              ไม่พบประวัติการลาในช่วงที่เลือก
+            </p>
+            <p className="text-xs text-[#756556]">
+              รายการแจ้งลาของพนักงาน (ทั้งที่รออนุมัติ อนุมัติแล้ว และไม่อนุมัติ) จะแสดงในตารางนี้
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-[#E5DCCF] rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#FAF7F2] border-b border-[#E5DCCF] text-[#5C4430]">
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">วันที่ส่ง / วันที่ลา</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">พนักงาน</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">ประเภท / รูปแบบ</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">ช่วงเวลา / จำนวน</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">เหตุผล / หมายเหตุ</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">สถานะ</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-center">หลักฐาน</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap text-center">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F3ECE2] bg-white">
+                {displayedLeaves.map((lv) => (
+                  <tr key={lv.id} className="hover:bg-[#FAF7F2]/60 transition-colors">
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <div className="font-medium text-[#2C221A]">{lv.dateRangeLabel}</div>
+                      <div className="text-[11px] text-[#756556] font-mono-tabular">
+                        ส่ง: {lv.submittedAt}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3.5 font-medium text-[#2C221A] whitespace-nowrap">
+                      {lv.employeeName}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <div className="font-medium text-[#2C221A]">{lv.leaveType}</div>
+                      <div className="text-[11px] text-[#756556]">{lv.durationModeLabel}</div>
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <div className="font-mono-tabular font-medium text-[#2C221A]">
+                        {lv.amountLabel}
+                      </div>
+                      <div className="text-[11px] text-[#756556]">{lv.timeRangeLabel}</div>
+                    </td>
+                    <td className="py-3 px-3.5 max-w-[220px]">
+                      <div className="text-[#2C221A] truncate" title={lv.reason}>
+                        {lv.reason}
+                      </div>
+                      {lv.reviewerNote && (
+                        <div className="text-[11px] text-[#756556] truncate" title={lv.reviewerNote}>
+                          หมายเหตุ: {lv.reviewerNote}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 whitespace-nowrap">
+                      <span
+                        className={`font-semibold ${
+                          lv.status === 'อนุมัติแล้ว'
+                            ? 'text-[#15803D]'
+                            : lv.status === 'ไม่อนุมัติ'
+                              ? 'text-[#B91C1C]'
+                              : 'text-[#B45309]'
+                        }`}
+                      >
+                        {lv.status}
+                      </span>
+                    </td>
+                    <td className="py-3 px-3.5 text-center whitespace-nowrap">
+                      {lv.evidenceUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onViewPhoto(lv.evidenceUrl, `หลักฐานการลา · ${lv.employeeName}`)
+                          }
+                          className="px-2.5 py-1 rounded-lg border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-[#5C4430] inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>เปิดดู</span>
+                        </button>
+                      ) : (
+                        <span className="text-[#A89A8B]">-</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditLeaveModal(lv)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D7CBB9] bg-white hover:bg-[#FAF7F2] text-[#5C4430] font-medium inline-flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        <span>แก้ไข</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       {/* Mark Absent Modal */}
       {showAbsentModal && (
         <div
@@ -1244,6 +1614,334 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
                       className="min-h-[44px] px-5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-sm font-medium"
                     >
                       บันทึกเวลาตามจริง
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </form>
+        </div>
+      )}
+
+      {/* Add / Edit Leave Request Modal (Owner Leave Management) */}
+      {showLeaveModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#2C221A]/50 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={handleManualLeaveSubmit}
+            className="w-full sm:max-w-lg bg-white border border-[#E5DCCF] rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <CalendarDays className="w-5 h-5 text-[#8B6F4E]" />
+                <h3 className="text-base font-semibold text-[#2C221A]">
+                  {editingLeave ? 'แก้ไขข้อมูลการลา' : 'เพิ่มข้อมูลการลาให้พนักงาน'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLeaveModal(false)}
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[#756556] hover:bg-[#FAF7F2]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {settings.employees.length === 0 && !editingLeave ? (
+              <p className="text-xs text-[#756556]">
+                ยังไม่มีรายชื่อพนักงาน กรุณาเพิ่มพนักงานในหน้าตั้งค่าร้านก่อน
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                      พนักงาน
+                    </label>
+                    <select
+                      value={leaveEmpId}
+                      onChange={(e) => setLeaveEmpId(e.target.value)}
+                      disabled={Boolean(editingLeave)}
+                      required
+                      className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A] disabled:opacity-70"
+                    >
+                      <option value="">-- เลือกพนักงาน --</option>
+                      {settings.employees.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                      สถานะอนุมัติ
+                    </label>
+                    <select
+                      value={leaveStatusInput}
+                      onChange={(e) => setLeaveStatusInput(e.target.value as LeaveStatus)}
+                      className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                    >
+                      <option value="รออนุมัติ">รออนุมัติ</option>
+                      <option value="อนุมัติแล้ว">อนุมัติแล้ว</option>
+                      <option value="ไม่อนุมัติ">ไม่อนุมัติ</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1.5">
+                    ประเภทการลา
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['ลากิจ', 'ลาป่วย', 'ลาพักร้อน'] as const).map((tp) => (
+                      <button
+                        key={tp}
+                        type="button"
+                        onClick={() => setLeaveTypeInput(tp)}
+                        className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                          leaveTypeInput === tp
+                            ? 'border-[#8B6F4E] bg-[#8B6F4E] text-white'
+                            : 'border-[#E5DCCF] bg-white text-[#5C4430] hover:bg-[#FAF7F2]'
+                        }`}
+                      >
+                        {tp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1.5">
+                    รูปแบบช่วงเวลา
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'full_day', label: 'ลาเต็มวัน' },
+                        { id: 'half_day', label: 'ลาครึ่งวัน' },
+                        { id: 'hourly', label: 'ลารายชั่วโมง' },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setLeaveModeInput(m.id)}
+                        className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                          leaveModeInput === m.id
+                            ? 'border-[#8B6F4E] bg-[#F5EFE6] text-[#2C221A]'
+                            : 'border-[#E5DCCF] bg-white text-[#756556] hover:bg-[#FAF7F2]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {leaveModeInput === 'full_day' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        วันที่เริ่มต้น
+                      </label>
+                      <input
+                        type="date"
+                        value={leaveStartDate}
+                        onChange={(e) => {
+                          setLeaveStartDate(e.target.value);
+                          if (e.target.value > leaveEndDate) setLeaveEndDate(e.target.value);
+                        }}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        วันที่สิ้นสุด
+                      </label>
+                      <input
+                        type="date"
+                        value={leaveEndDate}
+                        min={leaveStartDate}
+                        onChange={(e) => setLeaveEndDate(e.target.value)}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {leaveModeInput === 'half_day' && (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        วันที่ลา
+                      </label>
+                      <input
+                        type="date"
+                        value={leaveStartDate}
+                        onChange={(e) => setLeaveStartDate(e.target.value)}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLeaveHalfPeriod('morning')}
+                        className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-medium ${
+                          leaveHalfPeriod === 'morning'
+                            ? 'border-[#8B6F4E] bg-[#F5EFE6] text-[#2C221A]'
+                            : 'border-[#E5DCCF] bg-white text-[#756556]'
+                        }`}
+                      >
+                        ครึ่งวันเช้า (10:00 - 15:00)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLeaveHalfPeriod('afternoon')}
+                        className={`min-h-[40px] px-3 py-2 rounded-xl border text-xs font-medium ${
+                          leaveHalfPeriod === 'afternoon'
+                            ? 'border-[#8B6F4E] bg-[#F5EFE6] text-[#2C221A]'
+                            : 'border-[#E5DCCF] bg-white text-[#756556]'
+                        }`}
+                      >
+                        ครึ่งวันบ่าย (15:00 - 20:00)
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {leaveModeInput === 'hourly' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        วันที่ลา
+                      </label>
+                      <input
+                        type="date"
+                        value={leaveStartDate}
+                        onChange={(e) => setLeaveStartDate(e.target.value)}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        เวลาเริ่ม
+                      </label>
+                      <input
+                        type="time"
+                        value={leaveHourlyStart}
+                        onChange={(e) => setLeaveHourlyStart(e.target.value)}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                        เวลาสิ้นสุด
+                      </label>
+                      <input
+                        type="time"
+                        value={leaveHourlyEnd}
+                        onChange={(e) => setLeaveHourlyEnd(e.target.value)}
+                        required
+                        className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm font-mono-tabular text-[#2C221A]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex items-center justify-between text-xs">
+                  <span className="text-[#756556]">ยอดที่คำนวณอัตโนมัติ:</span>
+                  <span className="font-semibold text-[#2C221A] font-mono-tabular">
+                    {manualLeaveMetrics.isValid
+                      ? `${manualLeaveMetrics.amountLabel} (${manualLeaveMetrics.dateRangeLabel})`
+                      : manualLeaveMetrics.error}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    เหตุผลการลา
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={leaveReasonInput}
+                    onChange={(e) => setLeaveReasonInput(e.target.value)}
+                    placeholder="ระบุเหตุผลการลา..."
+                    required
+                    className="w-full p-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#5C4430] mb-1">
+                    หมายเหตุผู้อนุมัติ / เจ้าของร้าน
+                  </label>
+                  <input
+                    type="text"
+                    value={leaveReviewerNoteInput}
+                    onChange={(e) => setLeaveReviewerNoteInput(e.target.value)}
+                    placeholder="หมายเหตุเพิ่มเติม (ถ้ามี)"
+                    className="w-full h-11 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-sm text-[#2C221A]"
+                  />
+                </div>
+
+                {selectedLeaveModalEmp?.email && isGoogleConnected && (
+                  <label className="flex items-center gap-2 text-xs text-[#5C4430] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={leaveNotifyEmail}
+                      onChange={(e) => setLeaveNotifyEmail(e.target.checked)}
+                      className="w-4 h-4 accent-[#8B6F4E] rounded"
+                    />
+                    <Mail className="w-3.5 h-3.5 text-[#8B6F4E]" />
+                    <span>ส่งอีเมลแจ้งการแก้ไขข้อมูลการลาไปยัง {selectedLeaveModalEmp.email}</span>
+                  </label>
+                )}
+
+                {leaveModalError && (
+                  <p className="text-xs text-[#B91C1C]">{leaveModalError}</p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  {editingLeave ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = editingLeave;
+                        setShowLeaveModal(false);
+                        onDeleteLeave(target);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ลบใบลา</span>
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setShowLeaveModal(false)}
+                      className="min-h-[44px] px-4 rounded-xl border border-[#D7CBB9] text-sm font-medium text-[#5C4430]"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 rounded-xl bg-[#8B6F4E] hover:bg-[#6B5337] text-white text-sm font-medium"
+                    >
+                      บันทึกข้อมูลการลา
                     </button>
                   </div>
                 </div>

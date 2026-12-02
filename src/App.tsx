@@ -16,6 +16,7 @@ import {
   Employee,
   LeaveDurationMode,
   LeaveRequest,
+  LeaveStatus,
   LeaveType,
   PendingConfirmation,
   StoreSettings,
@@ -50,8 +51,10 @@ import {
   createAttendanceInFirestore,
   createLeaveInFirestore,
   deleteAttendanceInFirestore,
+  deleteLeaveInFirestore,
   employeeCheckoutInFirestore,
   ownerSaveAttendanceInFirestore,
+  ownerSaveLeaveInFirestore,
   PrivateStorePayload,
   PublicStorePayload,
   reviewLeaveInFirestore,
@@ -1342,6 +1345,196 @@ export default function App() {
     });
   };
 
+  const handleSaveManualLeave = async (payload: {
+    editingLeaveId?: string;
+    employee: Employee;
+    leaveType: LeaveType;
+    durationMode: LeaveDurationMode;
+    durationModeLabel: string;
+    startDate: string;
+    endDate: string;
+    dateRangeLabel: string;
+    timeRangeLabel: string;
+    amountLabel: string;
+    amountHours: number;
+    amountDays: number;
+    reason: string;
+    status: LeaveStatus;
+    reviewerNote: string;
+    notifyEmployeeEmail?: boolean;
+  }) => {
+    const token = await getAccessToken();
+    const isEdit = Boolean(payload.editingLeaveId);
+    const existingTarget = payload.editingLeaveId
+      ? leaves.find((lv) => lv.id === payload.editingLeaveId)
+      : undefined;
+
+    const savedLeave: LeaveRequest = {
+      id: existingTarget?.id || `lv_${Date.now()}`,
+      submittedAt:
+        existingTarget?.submittedAt || `${getLocalDateKey()} ${getLocalTimeHHMM()}`,
+      employeeId: payload.employee.id,
+      employeeName: payload.employee.name,
+      leaveType: payload.leaveType,
+      durationMode: payload.durationMode,
+      durationModeLabel: payload.durationModeLabel,
+      startDate: payload.startDate,
+      endDate: payload.endDate,
+      dateRangeLabel: payload.dateRangeLabel,
+      timeRangeLabel: payload.timeRangeLabel,
+      amountLabel: payload.amountLabel,
+      amountHours: payload.amountHours,
+      amountDays: payload.amountDays,
+      reason: payload.reason,
+      evidenceUrl: existingTarget?.evidenceUrl || '',
+      status: payload.status,
+      reviewerNote: payload.reviewerNote,
+    };
+
+    const applyLocal = () => {
+      let next: LeaveRequest[];
+      if (payload.editingLeaveId) {
+        next = leaves.map((lv) =>
+          lv.id === payload.editingLeaveId ? savedLeave : lv
+        );
+      } else {
+        next = [savedLeave, ...leaves];
+      }
+      updateLeavesState(next);
+      return next;
+    };
+
+    const syncLeaveCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await ownerSaveLeaveInFirestore(savedLeave);
+      }
+    };
+
+    if (!token) {
+      applyLocal();
+      try {
+        await syncLeaveCloud();
+        showToast(
+          'success',
+          isVerifiedOwnerSession
+            ? isEdit
+              ? `แก้ไขข้อมูลการลาของ ${payload.employee.name} และซิงค์ระบบกลางแล้ว`
+              : `เพิ่มข้อมูลการลาให้ ${payload.employee.name} และซิงค์ระบบกลางแล้ว`
+            : 'บันทึกข้อมูลการลาในเครื่องแล้ว (Sign in with Google เพื่อซิงค์ให้พนักงานเห็น)'
+        );
+      } catch {
+        showToast('error', 'บันทึกในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
+      return;
+    }
+
+    const details = [
+      `พนักงาน: ${payload.employee.name}`,
+      `ประเภท/รูปแบบ: ${payload.leaveType} · ${payload.durationModeLabel} (${payload.amountLabel})`,
+      `วันที่ลา: ${payload.dateRangeLabel} (${payload.timeRangeLabel})`,
+      `สถานะ: ${payload.status}`,
+      payload.reviewerNote ? `หมายเหตุ: ${payload.reviewerNote}` : '',
+      payload.notifyEmployeeEmail && payload.employee.email
+        ? `ส่งอีเมลแจ้งผลไปยัง ${payload.employee.email}`
+        : '',
+    ].filter(Boolean);
+
+    setConfirmation({
+      title: isEdit
+        ? 'ยืนยันแก้ไขข้อมูลการลาลง Google Sheets'
+        : 'ยืนยันเพิ่มข้อมูลการลาลง Google Sheets',
+      description:
+        'ระบบจะอัปเดตข้อมูลในระบบ Real-time และแท็บ Leave_Requests ของ Google Sheets',
+      details,
+      confirmLabel: 'ยืนยันบันทึกข้อมูลการลา',
+      onConfirm: async () => {
+        const next = applyLocal();
+        try {
+          await syncLeaveCloud();
+          const { spreadsheetId } = await ensureSheetReady(token);
+          await writeLeaveRequestsToSheet(token, spreadsheetId, next);
+          if (payload.notifyEmployeeEmail && payload.employee.email) {
+            await sendGmailNotification(token, {
+              to: payload.employee.email,
+              subject: `[สระเพลิน] อัปเดตข้อมูล${payload.leaveType}: ${payload.status}`,
+              bodyText: [
+                `สวัสดีคุณ ${payload.employee.name}`,
+                ``,
+                `เจ้าของร้านได้อัปเดตข้อมูลคำขอลาของคุณ โดยมีรายละเอียดดังนี้:`,
+                `- ประเภท: ${payload.leaveType} (${payload.durationModeLabel})`,
+                `- วันที่ลา: ${payload.dateRangeLabel}`,
+                `- ช่วงเวลา: ${payload.timeRangeLabel} (${payload.amountLabel})`,
+                `- สถานะ: ${payload.status}`,
+                payload.reviewerNote ? `- หมายเหตุ: ${payload.reviewerNote}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n'),
+            });
+          }
+          showToast(
+            'success',
+            isEdit
+              ? 'แก้ไขข้อมูลการลาและอัปเดต Google Sheets เรียบร้อยแล้ว'
+              : 'เพิ่มข้อมูลการลาและอัปเดต Google Sheets เรียบร้อยแล้ว'
+          );
+        } catch (err: any) {
+          showToast('error', err?.message || 'บันทึกในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้');
+        }
+      },
+    });
+  };
+
+  const handleDeleteLeave = async (leave: LeaveRequest) => {
+    const token = await getAccessToken();
+
+    const applyLocal = () => {
+      const next = leaves.filter((lv) => lv.id !== leave.id);
+      updateLeavesState(next);
+      return next;
+    };
+
+    const syncDeleteCloud = async () => {
+      if (isVerifiedOwnerSession) {
+        await deleteLeaveInFirestore(leave.id);
+      }
+    };
+
+    if (!token) {
+      applyLocal();
+      try {
+        await syncDeleteCloud();
+        showToast('success', `ลบข้อมูลการลาของ ${leave.employeeName} แล้ว`);
+      } catch {
+        showToast('error', 'ลบในเครื่องแล้ว แต่ซิงค์ขึ้นระบบกลางไม่สำเร็จ');
+      }
+      return;
+    }
+
+    setConfirmation({
+      title: 'ยืนยันลบข้อมูลการลา',
+      description:
+        'ระบบจะลบรายการลานี้ออกจากระบบ Real-time และอัปเดตแท็บ Leave_Requests ใน Google Sheets',
+      details: [
+        `พนักงาน: ${leave.employeeName}`,
+        `รายการ: ${leave.leaveType} (${leave.dateRangeLabel} · ${leave.amountLabel})`,
+        `สถานะเดิม: ${leave.status}`,
+      ],
+      isDestructive: true,
+      confirmLabel: 'ยืนยันลบข้อมูลการลา',
+      onConfirm: async () => {
+        const next = applyLocal();
+        try {
+          await syncDeleteCloud();
+          const { spreadsheetId } = await ensureSheetReady(token);
+          await writeLeaveRequestsToSheet(token, spreadsheetId, next);
+          showToast('success', 'ลบข้อมูลการลาและอัปเดต Google Sheets เรียบร้อยแล้ว');
+        } catch (err: any) {
+          showToast('error', err?.message || 'ลบในเครื่องแล้ว แต่ไม่สามารถอัปเดต Sheets ได้');
+        }
+      },
+    });
+  };
+
   const baseEmployeeNavItems: {
     id: AppTab;
     label: string;
@@ -1499,6 +1692,8 @@ export default function App() {
             onMarkAbsent={handleMarkAbsent}
             onSaveManualAttendance={handleSaveManualAttendance}
             onDeleteAttendance={handleDeleteAttendance}
+            onSaveManualLeave={handleSaveManualLeave}
+            onDeleteLeave={handleDeleteLeave}
             onViewPhoto={(url, title) => setPhotoModal({ url, title })}
           />
         )}
