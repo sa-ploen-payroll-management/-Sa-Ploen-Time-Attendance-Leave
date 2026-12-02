@@ -218,6 +218,15 @@ export function subscribePrivateStoreSettings(
   );
 }
 
+export async function getPrivateStoreConfigFromFirestore(): Promise<PrivateStorePayload | null> {
+  try {
+    const snap = await getDoc(doc(db, 'stores', 'saploen_private'));
+    return snap.exists() ? (snap.data() as PrivateStorePayload) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function subscribeAttendanceLogs(
   onData: (records: AttendanceRecord[]) => void,
   onError?: (err: unknown) => void

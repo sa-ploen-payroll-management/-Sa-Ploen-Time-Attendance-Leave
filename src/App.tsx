@@ -53,6 +53,7 @@ import {
   deleteAttendanceInFirestore,
   deleteLeaveInFirestore,
   employeeCheckoutInFirestore,
+  getPrivateStoreConfigFromFirestore,
   ownerSaveAttendanceInFirestore,
   ownerSaveLeaveInFirestore,
   PrivateStorePayload,
@@ -357,15 +358,33 @@ export default function App() {
           spreadsheetId,
           remoteSettings.employees
         );
-        if (remoteAttendance.length > 0) {
-          updateAttendanceState(remoteAttendance);
+
+        const attMap = new Map<string, AttendanceRecord>();
+        for (const rec of remoteAttendance) attMap.set(rec.id, rec);
+        for (const rec of attendance) attMap.set(rec.id, rec);
+        const mergedAttendance = Array.from(attMap.values()).sort((a, b) =>
+          `${b.date}${b.checkInTime}`.localeCompare(`${a.date}${a.checkInTime}`)
+        );
+        if (mergedAttendance.length > 0) {
+          updateAttendanceState(mergedAttendance);
           await Promise.all(
-            remoteAttendance.map((rec) => ownerSaveAttendanceInFirestore(rec))
+            mergedAttendance.map((rec) => ownerSaveAttendanceInFirestore(rec))
           );
+          await writeAttendanceLogToSheet(token, spreadsheetId, mergedAttendance);
         }
-        if (remoteLeaves.length > 0) {
-          updateLeavesState(remoteLeaves);
-          await Promise.all(remoteLeaves.map((lv) => createLeaveInFirestore(lv)));
+
+        const leaveMap = new Map<string, LeaveRequest>();
+        for (const lv of remoteLeaves) leaveMap.set(lv.id, lv);
+        for (const lv of leaves) leaveMap.set(lv.id, lv);
+        const mergedLeaves = Array.from(leaveMap.values()).sort((a, b) =>
+          b.submittedAt.localeCompare(a.submittedAt)
+        );
+        if (mergedLeaves.length > 0) {
+          updateLeavesState(mergedLeaves);
+          await Promise.all(
+            mergedLeaves.map((lv) => ownerSaveLeaveInFirestore(lv))
+          );
+          await writeLeaveRequestsToSheet(token, spreadsheetId, mergedLeaves);
         }
       } else {
         await saveStoreConfigToFirestore(baseSettings);
@@ -392,6 +411,9 @@ export default function App() {
       setIsGoogleConnected(true);
       showToast('success', `เชื่อมต่อบัญชี Google (${user.email}) สำเร็จ`);
 
+      let knownSpreadsheetId =
+        settings.spreadsheetId || privateStoreRef.current?.spreadsheetId || '';
+
       if (
         user.email &&
         user.emailVerified &&
@@ -409,6 +431,11 @@ export default function App() {
               'success',
               'ซิงค์ข้อมูลร้านขึ้นฐานข้อมูลกลาง (Real-time) เรียบร้อยแล้ว'
             );
+          } else if (!knownSpreadsheetId) {
+            const priv = await getPrivateStoreConfigFromFirestore();
+            if (priv?.spreadsheetId) {
+              knownSpreadsheetId = priv.spreadsheetId;
+            }
           }
         } catch {
           // Handled inside seedStoreIfMissingInFirestore
@@ -416,7 +443,7 @@ export default function App() {
       }
 
       // Immediately offer to create/connect the 3-tab Google Sheet right after sign-in
-      if (!settings.spreadsheetId) {
+      if (!knownSpreadsheetId) {
         setConfirmation({
           title: 'สร้างไฟล์ Google Sheets 3 แท็บอัตโนมัติ',
           description:
@@ -435,13 +462,13 @@ export default function App() {
         // Sync latest mobile Firestore data into existing Google Sheet right away
         try {
           if (attendance.length > 0) {
-            await writeAttendanceLogToSheet(accessToken, settings.spreadsheetId, attendance);
+            await writeAttendanceLogToSheet(accessToken, knownSpreadsheetId, attendance);
             lastSyncedAttSigRef.current = attendance
               .map((r) => `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}`)
               .join(';');
           }
           if (leaves.length > 0) {
-            await writeLeaveRequestsToSheet(accessToken, settings.spreadsheetId, leaves);
+            await writeLeaveRequestsToSheet(accessToken, knownSpreadsheetId, leaves);
             lastSyncedLeaveSigRef.current = leaves
               .map((l) => `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}`)
               .join(';');
