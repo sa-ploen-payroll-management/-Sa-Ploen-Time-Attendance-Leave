@@ -22,6 +22,8 @@ import {
   StoreSettings,
 } from './types/app';
 import {
+  FIXED_STORE_LAT,
+  FIXED_STORE_LNG,
   loadLocalAttendance,
   loadLocalLeaves,
   loadLocalSettings,
@@ -198,8 +200,8 @@ export default function App() {
         const next: StoreSettings = {
           ...prev,
           storeName: pub.storeName || prev.storeName,
-          storeLat: pub.storeLat,
-          storeLng: pub.storeLng,
+          storeLat: FIXED_STORE_LAT,
+          storeLng: FIXED_STORE_LNG,
           radiusMeters: pub.radiusMeters,
           workStartTime: pub.workStartTime,
           workEndTime: pub.workEndTime,

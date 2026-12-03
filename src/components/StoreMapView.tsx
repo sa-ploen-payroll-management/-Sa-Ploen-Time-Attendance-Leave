@@ -7,6 +7,7 @@ import {
   useMap,
 } from '@vis.gl/react-google-maps';
 import { ExternalLink, MapPin } from 'lucide-react';
+import { FIXED_STORE_MAPS_URL } from '../services/storageService';
 
 interface StoreMapViewProps {
   storeLat: number | null;
@@ -87,8 +88,7 @@ export const StoreMapView: React.FC<StoreMapViewProps> = ({
   }
 
   const center = { lat: storeLat, lng: storeLng };
-  const externalMapUrl =
-    'https://www.google.com/maps/dir//Sa-Ploen+%E0%B8%AA%E0%B8%A3%E0%B8%B0%E0%B9%80%E0%B8%9E%E0%B8%A5%E0%B8%B4%E0%B8%99+(%E0%B8%A5%E0%B8%B2%E0%B8%94%E0%B8%9B%E0%B8%A5%E0%B8%B2%E0%B9%80%E0%B8%84%E0%B9%89%E0%B8%B2+50)+1%2F14+%E0%B8%AB%E0%B9%89%E0%B8%AD%E0%B8%87+A1+%E0%B9%82%E0%B8%84%E0%B8%A3%E0%B8%87%E0%B8%81%E0%B8%B2%E0%B8%A3%E0%B9%80%E0%B8%84%E0%B8%B2%E0%B8%97%E0%B9%8C+50+%E0%B8%8B.+%E0%B8%A5%E0%B8%B2%E0%B8%94%E0%B8%9B%E0%B8%A5%E0%B8%B2%E0%B9%80%E0%B8%84%E0%B9%89%E0%B8%B2+50+%E0%B9%81%E0%B8%82%E0%B8%A7%E0%B8%87%E0%B8%88%E0%B8%A3%E0%B9%80%E0%B8%82%E0%B9%89%E0%B8%9A%E0%B8%B1%E0%B8%A7+%E0%B8%A5%E0%B8%B2%E0%B8%94%E0%B8%9E%E0%B8%A3%E0%B9%89%E0%B8%B2%E0%B8%A7+%E0%B8%81%E0%B8%A3%E0%B8%B8%E0%B8%87%E0%B9%80%E0%B8%97%E0%B8%9E%E0%B8%A1%E0%B8%AB%E0%B8%B2%E0%B8%99%E0%B8%84%E0%B8%A3+10230/@13.8342012,100.6083957,15z/data=!4m8!4m7!1m0!1m5!1m1!1s0x30e29dcc2413d4f9:0xeeb4e6ff494bcda6!2m2!1d100.6017911!2d13.8455536';
+  const externalMapUrl = FIXED_STORE_MAPS_URL;
 
   if (MAPS_API_KEY) {
     return (

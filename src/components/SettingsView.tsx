@@ -534,7 +534,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             heightClass="h-72"
           />
           <p className="text-xs text-[#756556]">
-            พิกัดถูกล็อกเป็น 13.8455536, 100.6017911 และบันทึกในแท็บ{' '}
+            พิกัดถูกล็อกเป็น {FIXED_STORE_LAT}, {FIXED_STORE_LNG} และบันทึกในแท็บ{' '}
             <span className="font-mono-tabular">Settings</span> ของ Google Sheets
           </p>
         </div>
