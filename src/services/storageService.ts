@@ -67,7 +67,20 @@ export function loadLocalAttendance(): AttendanceRecord[] {
 }
 
 export function saveLocalAttendance(records: AttendanceRecord[]): void {
-  localStorage.setItem(ATTENDANCE_KEY, JSON.stringify(records));
+  try {
+    localStorage.setItem(ATTENDANCE_KEY, JSON.stringify(records));
+  } catch {
+    try {
+      const compact = records.map((r) => ({
+        ...r,
+        checkInPhotoUrl: r.checkInPhotoUrl.startsWith('data:') ? '' : r.checkInPhotoUrl,
+        checkOutPhotoUrl: r.checkOutPhotoUrl.startsWith('data:') ? '' : r.checkOutPhotoUrl,
+      }));
+      localStorage.setItem(ATTENDANCE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore if browser storage is completely full
+    }
+  }
 }
 
 export function loadLocalLeaves(): LeaveRequest[] {
@@ -82,5 +95,17 @@ export function loadLocalLeaves(): LeaveRequest[] {
 }
 
 export function saveLocalLeaves(leaves: LeaveRequest[]): void {
-  localStorage.setItem(LEAVES_KEY, JSON.stringify(leaves));
+  try {
+    localStorage.setItem(LEAVES_KEY, JSON.stringify(leaves));
+  } catch {
+    try {
+      const compact = leaves.map((l) => ({
+        ...l,
+        evidenceUrl: l.evidenceUrl.startsWith('data:') ? '' : l.evidenceUrl,
+      }));
+      localStorage.setItem(LEAVES_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore if browser storage is completely full
+    }
+  }
 }

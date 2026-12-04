@@ -535,3 +535,34 @@ export function exportLeaveCsv(leaves: LeaveRequest[], filenamePrefix: string) {
   const csv = '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
   triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `${filenamePrefix}.csv`);
 }
+
+export function dataUrlToBlob(dataUrl: string): Blob | null {
+  if (!dataUrl || !dataUrl.startsWith('data:')) return null;
+  try {
+    const parts = dataUrl.split(',');
+    if (parts.length < 2) return null;
+    const header = parts[0];
+    const base64 = parts[1];
+    const mimeMatch = header.match(/data:([^;]+);base64/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+export function getMonthsAgoDateKey(monthsAgo: number, from = new Date()): string {
+  const target = new Date(from.getFullYear(), from.getMonth() - monthsAgo, from.getDate());
+  return getLocalDateKey(target);
+}
+
+export function getMonthsAgoMonthKey(monthsAgo: number, from = new Date()): string {
+  const target = new Date(from.getFullYear(), from.getMonth() - monthsAgo, 1);
+  return getLocalMonthKey(target);
+}
+

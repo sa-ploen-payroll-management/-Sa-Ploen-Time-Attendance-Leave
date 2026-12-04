@@ -68,7 +68,11 @@ import {
   subscribePrivateStoreSettings,
   subscribePublicStoreSettings,
 } from './services/firestoreSync';
-import { getLocalDateKey, getLocalTimeHHMM } from './utils/geoAndTime';
+import {
+  dataUrlToBlob,
+  getLocalDateKey,
+  getLocalTimeHHMM,
+} from './utils/geoAndTime';
 import { CheckInView } from './components/CheckInView';
 import { LeaveRequestView } from './components/LeaveRequestView';
 import { MyHistoryView } from './components/MyHistoryView';
@@ -95,6 +99,7 @@ export default function App() {
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [isGoogleConnected, setIsGoogleConnected] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isOffloadingPhotos, setIsOffloadingPhotos] = useState(false);
 
   // Modals & Toast
   const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
@@ -149,6 +154,12 @@ export default function App() {
   const lastSyncedLeaveSigRef = useRef<string>('');
   const sessionStartMsRef = useRef<number>(Date.now());
   const notifiedPendingLeaveIdsRef = useRef<Set<string>>(new Set());
+  const isOffloadingPhotosRef = useRef(false);
+  const failedOffloadKeysRef = useRef<Set<string>>(new Set());
+  const attendanceRef = useRef<AttendanceRecord[]>(attendance);
+  const leavesRef = useRef<LeaveRequest[]>(leaves);
+  attendanceRef.current = attendance;
+  leavesRef.current = leaves;
 
   useEffect(() => {
     if (isNonOwnerGoogleSignedIn) {
@@ -169,11 +180,13 @@ export default function App() {
   }, []);
 
   const updateAttendanceState = useCallback((next: AttendanceRecord[]) => {
+    attendanceRef.current = next;
     setAttendance(next);
     saveLocalAttendance(next);
   }, []);
 
   const updateLeavesState = useCallback((next: LeaveRequest[]) => {
+    leavesRef.current = next;
     setLeaves(next);
     saveLocalLeaves(next);
   }, []);
@@ -276,44 +289,300 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVerifiedOwnerSession]);
 
-  // Automatically mirror incoming real-time Firestore logs (e.g. from employee phones) into Google Sheets when owner is connected
+  const runOffloadInlinePhotosToDrive = useCallback(
+    async (token: string, options?: { showNoopToast?: boolean }) => {
+      if (isOffloadingPhotosRef.current) return;
+
+      const pendingAtt = attendanceRef.current.filter(
+        (r) =>
+          (r.checkInPhotoUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${r.id}:in`)) ||
+          (r.checkOutPhotoUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${r.id}:out`))
+      );
+      const pendingLeaves = leavesRef.current.filter(
+        (l) =>
+          l.evidenceUrl.startsWith('data:') &&
+          !failedOffloadKeysRef.current.has(`lv:${l.id}`)
+      );
+
+      if (pendingAtt.length === 0 && pendingLeaves.length === 0) {
+        if (options?.showNoopToast) {
+          showToast('success', 'รูปภาพทั้งหมดถูกย้ายไปเก็บเป็นลิงก์ Google Drive เรียบร้อยแล้ว');
+        }
+        return;
+      }
+
+      isOffloadingPhotosRef.current = true;
+      setIsOffloadingPhotos(true);
+      let movedCount = 0;
+
+      try {
+        const driveFolderId = await ensurePhotoFolder(
+          token,
+          settings.driveFolderId || undefined
+        );
+        if (driveFolderId && driveFolderId !== settings.driveFolderId) {
+          const nextSettings = { ...settings, driveFolderId };
+          updateSettingsState(nextSettings);
+          if (isVerifiedOwnerSession) {
+            saveStoreConfigToFirestore(nextSettings).catch(() => undefined);
+          }
+        }
+
+        const updatedAttMap = new Map<string, AttendanceRecord>();
+        for (const rec of pendingAtt) {
+          let nextCheckInUrl = rec.checkInPhotoUrl;
+          let nextCheckOutUrl = rec.checkOutPhotoUrl;
+          let changed = false;
+
+          if (
+            nextCheckInUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${rec.id}:in`)
+          ) {
+            const blob = dataUrlToBlob(nextCheckInUrl);
+            if (blob) {
+              try {
+                const fileName = `checkin_${rec.date}_${rec.employeeName}_${(rec.checkInTime || '').replace(/:/g, '-')}_${rec.id}.jpg`;
+                const uploaded = await uploadPhotoToDrive(
+                  token,
+                  driveFolderId,
+                  blob,
+                  fileName
+                );
+                nextCheckInUrl = uploaded.webViewLink;
+                changed = true;
+                movedCount += 1;
+              } catch {
+                failedOffloadKeysRef.current.add(`${rec.id}:in`);
+              }
+            } else {
+              failedOffloadKeysRef.current.add(`${rec.id}:in`);
+            }
+          }
+
+          if (
+            nextCheckOutUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${rec.id}:out`)
+          ) {
+            const blob = dataUrlToBlob(nextCheckOutUrl);
+            if (blob) {
+              try {
+                const fileName = `checkout_${rec.date}_${rec.employeeName}_${(rec.checkOutTime || '').replace(/:/g, '-')}_${rec.id}.jpg`;
+                const uploaded = await uploadPhotoToDrive(
+                  token,
+                  driveFolderId,
+                  blob,
+                  fileName
+                );
+                nextCheckOutUrl = uploaded.webViewLink;
+                changed = true;
+                movedCount += 1;
+              } catch {
+                failedOffloadKeysRef.current.add(`${rec.id}:out`);
+              }
+            } else {
+              failedOffloadKeysRef.current.add(`${rec.id}:out`);
+            }
+          }
+
+          if (changed) {
+            const updatedRec: AttendanceRecord = {
+              ...rec,
+              checkInPhotoUrl: nextCheckInUrl,
+              checkOutPhotoUrl: nextCheckOutUrl,
+            };
+            await ownerSaveAttendanceInFirestore(updatedRec);
+            updatedAttMap.set(updatedRec.id, updatedRec);
+          }
+        }
+
+        if (updatedAttMap.size > 0) {
+          const nextAttendance = attendanceRef.current.map(
+            (r) => updatedAttMap.get(r.id) || r
+          );
+          updateAttendanceState(nextAttendance);
+          if (settings.spreadsheetId) {
+            await writeAttendanceLogToSheet(token, settings.spreadsheetId, nextAttendance);
+          }
+        }
+
+        const updatedLeaveMap = new Map<string, LeaveRequest>();
+        for (const lv of pendingLeaves) {
+          if (
+            lv.evidenceUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`lv:${lv.id}`)
+          ) {
+            const blob = dataUrlToBlob(lv.evidenceUrl);
+            if (blob) {
+              try {
+                const datePart = lv.startDate || lv.submittedAt.slice(0, 10) || 'leave';
+                const fileName = `leave_${datePart}_${lv.employeeName}_${lv.id}.jpg`;
+                const uploaded = await uploadPhotoToDrive(
+                  token,
+                  driveFolderId,
+                  blob,
+                  fileName
+                );
+                const updatedLv: LeaveRequest = {
+                  ...lv,
+                  evidenceUrl: uploaded.webViewLink,
+                };
+                await ownerSaveLeaveInFirestore(updatedLv);
+                updatedLeaveMap.set(updatedLv.id, updatedLv);
+                movedCount += 1;
+              } catch {
+                failedOffloadKeysRef.current.add(`lv:${lv.id}`);
+              }
+            } else {
+              failedOffloadKeysRef.current.add(`lv:${lv.id}`);
+            }
+          }
+        }
+
+        if (updatedLeaveMap.size > 0) {
+          const nextLeaves = leavesRef.current.map(
+            (l) => updatedLeaveMap.get(l.id) || l
+          );
+          updateLeavesState(nextLeaves);
+          if (settings.spreadsheetId) {
+            await writeLeaveRequestsToSheet(token, settings.spreadsheetId, nextLeaves);
+          }
+        }
+
+        if (movedCount > 0) {
+          showToast(
+            'success',
+            `ย้ายรูปถ่าย ${movedCount} รูปเข้า Google Drive และเปลี่ยนเป็นลิงก์ประหยัดพื้นที่แล้ว`
+          );
+        } else if (options?.showNoopToast) {
+          showToast('error', 'ไม่สามารถย้ายรูปบางรายการเข้า Google Drive ได้ กรุณาลองใหม่');
+        }
+      } catch (err: any) {
+        if (options?.showNoopToast) {
+          showToast('error', err?.message || 'เกิดข้อผิดพลาดในการย้ายรูปเข้า Google Drive');
+        }
+      } finally {
+        isOffloadingPhotosRef.current = false;
+        setIsOffloadingPhotos(false);
+      }
+    },
+    [
+      isVerifiedOwnerSession,
+      settings,
+      showToast,
+      updateAttendanceState,
+      updateLeavesState,
+      updateSettingsState,
+    ]
+  );
+
+  // Automatically mirror incoming real-time Firestore logs into Google Sheets, offload mobile photos to Drive, and send Gmail alerts when owner is connected
   useEffect(() => {
-    if (!isGoogleConnected || !isVerifiedOwnerSession || !settings.spreadsheetId) {
+    if (!isGoogleConnected || !isVerifiedOwnerSession) {
       return;
     }
 
     const attSig = attendance
-      .map((r) => `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}`)
+      .map(
+        (r) =>
+          `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}|${r.checkInPhotoUrl.startsWith('http') ? r.checkInPhotoUrl : r.checkInPhotoUrl ? 'inline' : ''}|${r.checkOutPhotoUrl.startsWith('http') ? r.checkOutPhotoUrl : r.checkOutPhotoUrl ? 'inline' : ''}`
+      )
       .join(';');
     const leaveSig = leaves
-      .map((l) => `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}`)
+      .map(
+        (l) =>
+          `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}|${l.evidenceUrl.startsWith('http') ? l.evidenceUrl : l.evidenceUrl ? 'inline' : ''}`
+      )
       .join(';');
 
-    const needAttSync = attendance.length > 0 && attSig !== lastSyncedAttSigRef.current;
-    const needLeaveSync = leaves.length > 0 && leaveSig !== lastSyncedLeaveSigRef.current;
-    if (!needAttSync && !needLeaveSync) {
+    const hasInlinePhotosToOffload =
+      attendance.some(
+        (r) =>
+          (r.checkInPhotoUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${r.id}:in`)) ||
+          (r.checkOutPhotoUrl.startsWith('data:') &&
+            !failedOffloadKeysRef.current.has(`${r.id}:out`))
+      ) ||
+      leaves.some(
+        (l) =>
+          l.evidenceUrl.startsWith('data:') &&
+          !failedOffloadKeysRef.current.has(`lv:${l.id}`)
+      );
+
+    const needAttSync =
+      Boolean(settings.spreadsheetId) &&
+      attendance.length > 0 &&
+      attSig !== lastSyncedAttSigRef.current;
+    const needLeaveSync =
+      Boolean(settings.spreadsheetId) &&
+      leaves.length > 0 &&
+      leaveSig !== lastSyncedLeaveSigRef.current;
+
+    const hasNewPendingLeaveAlert =
+      Boolean(settings.ownerEmail) &&
+      leaves.some((lv) => {
+        if (lv.status !== 'รออนุมัติ' || notifiedPendingLeaveIdsRef.current.has(lv.id)) {
+          return false;
+        }
+        const tsMatch = lv.id.match(/^lv_(\d+)$/);
+        const createdMs = tsMatch ? Number(tsMatch[1]) : 0;
+        return createdMs >= sessionStartMsRef.current;
+      });
+
+    if (
+      !hasInlinePhotosToOffload &&
+      !needAttSync &&
+      !needLeaveSync &&
+      !hasNewPendingLeaveAlert
+    ) {
       return;
     }
 
     const timer = setTimeout(async () => {
       const token = await getAccessToken();
-      if (!token || !settings.spreadsheetId) return;
-      try {
-        if (needAttSync) {
-          await writeAttendanceLogToSheet(token, settings.spreadsheetId, attendance);
-          lastSyncedAttSigRef.current = attSig;
+      if (!token) return;
+
+      if (hasInlinePhotosToOffload) {
+        await runOffloadInlinePhotosToDrive(token);
+      }
+
+      if (settings.spreadsheetId) {
+        try {
+          if (needAttSync) {
+            await writeAttendanceLogToSheet(
+              token,
+              settings.spreadsheetId,
+              attendanceRef.current
+            );
+            lastSyncedAttSigRef.current = attendanceRef.current
+              .map(
+                (r) =>
+                  `${r.id}|${r.date}|${r.checkInTime}|${r.checkOutTime}|${r.lateStatus}|${r.note}|${r.checkInPhotoUrl.startsWith('http') ? r.checkInPhotoUrl : r.checkInPhotoUrl ? 'inline' : ''}|${r.checkOutPhotoUrl.startsWith('http') ? r.checkOutPhotoUrl : r.checkOutPhotoUrl ? 'inline' : ''}`
+              )
+              .join(';');
+          }
+          if (needLeaveSync) {
+            await writeLeaveRequestsToSheet(
+              token,
+              settings.spreadsheetId,
+              leavesRef.current
+            );
+            lastSyncedLeaveSigRef.current = leavesRef.current
+              .map(
+                (l) =>
+                  `${l.id}|${l.status}|${l.reviewerNote}|${l.submittedAt}|${l.evidenceUrl.startsWith('http') ? l.evidenceUrl : l.evidenceUrl ? 'inline' : ''}`
+              )
+              .join(';');
+          }
+        } catch {
+          // Silent background mirror retry on next change or manual sync
         }
-        if (needLeaveSync) {
-          await writeLeaveRequestsToSheet(token, settings.spreadsheetId, leaves);
-          lastSyncedLeaveSigRef.current = leaveSig;
-        }
-      } catch {
-        // Silent background mirror retry on next change or manual sync
       }
 
       // Send email alert to owner for brand-new mobile pending leaves created during this active owner session
       if (settings.ownerEmail) {
-        for (const lv of leaves) {
+        for (const lv of leavesRef.current) {
           if (lv.status !== 'รออนุมัติ' || notifiedPendingLeaveIdsRef.current.has(lv.id)) {
             continue;
           }
@@ -340,7 +609,10 @@ export default function App() {
                 `กรุณาเข้าตรวจสอบและอนุมัติในแดชบอร์ดร้านสระเพลิน`,
               ].join('\n'),
             });
-            showToast('success', `มีคำขอ${lv.leaveType}ใหม่จาก ${lv.employeeName} (ส่งแจ้งเตือนเข้าเมลเจ้าของร้านแล้ว)`);
+            showToast(
+              'success',
+              `มีคำขอ${lv.leaveType}ใหม่จาก ${lv.employeeName} (ส่งแจ้งเตือนเข้าเมลเจ้าของร้านแล้ว)`
+            );
           } catch {
             // Non-fatal if Gmail quota/network fails
           }
@@ -349,7 +621,16 @@ export default function App() {
     }, 1500);
 
     return () => clearTimeout(timer);
-  }, [isGoogleConnected, isVerifiedOwnerSession, settings.spreadsheetId, settings.ownerEmail, attendance, leaves, showToast]);
+  }, [
+    isGoogleConnected,
+    isVerifiedOwnerSession,
+    settings.spreadsheetId,
+    settings.ownerEmail,
+    attendance,
+    leaves,
+    showToast,
+    runOffloadInlinePhotosToDrive,
+  ]);
 
   const ensureSheetReady = async (
     token: string
@@ -1603,6 +1884,129 @@ export default function App() {
     });
   };
 
+  const handleOffloadPhotosToDrive = async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      showToast('error', 'กรุณากด Sign in with Google ก่อนย้ายรูปเข้า Google Drive');
+      return;
+    }
+    failedOffloadKeysRef.current.clear();
+    await runOffloadInlinePhotosToDrive(token, { showNoopToast: true });
+  };
+
+  const handleCleanupOldData = async (payload: {
+    mode: 'clear_photos' | 'delete_records';
+    scopeLabel: string;
+    targetAttendanceIds: string[];
+    targetLeaveIds: string[];
+  }) => {
+    const attIdSet = new Set(payload.targetAttendanceIds);
+    const leaveIdSet = new Set(payload.targetLeaveIds);
+
+    const targetAttCount = attendanceRef.current.filter((r) => attIdSet.has(r.id)).length;
+    const targetLeaveCount = leavesRef.current.filter((l) => leaveIdSet.has(l.id)).length;
+
+    if (targetAttCount === 0 && targetLeaveCount === 0) {
+      showToast('error', 'ไม่พบรายการหรือรูปภาพในช่วงเวลาที่เลือก');
+      return;
+    }
+
+    const isPhotoOnly = payload.mode === 'clear_photos';
+
+    setConfirmation({
+      title: isPhotoOnly
+        ? `ยืนยันล้างเฉพาะรูปเก่า (${payload.scopeLabel})`
+        : `ยืนยันลบรายการเก่าทั้งหมด (${payload.scopeLabel})`,
+      description: isPhotoOnly
+        ? 'ระบบจะลบรูปถ่าย/รูปหลักฐานออกจากประวัติในช่วงเวลาที่เลือก เพื่อประหยัดพื้นที่ฐานข้อมูล โดยเวลาเข้า-ออกงานและข้อมูลการลายังคงอยู่ครบถ้วน'
+        : 'ระบบจะลบประวัติลงเวลาและใบลาในช่วงเวลาที่เลือกออกจากระบบกลางถาวร กรุณาตรวจสอบว่าได้ซิงค์เข้า Google Sheets หรือดาวน์โหลด Excel สำรองไว้เรียบร้อยแล้ว',
+      details: [
+        `ช่วงเวลา: ${payload.scopeLabel}`,
+        `ประวัติลงเวลาที่เกี่ยวข้อง: ${targetAttCount} รายการ`,
+        `ประวัติการลาที่เกี่ยวข้อง: ${targetLeaveCount} รายการ`,
+        isPhotoOnly
+          ? 'บันทึกเวลาเข้า-ออกงาน ชั่วโมงทำงาน และสถานะการลาจะไม่ถูกลบ'
+          : 'หากเชื่อมต่อ Google Sheets ไว้ ระบบจะอัปเดตแท็บ Sheets ให้ตรงกัน',
+      ],
+      isDestructive: true,
+      confirmLabel: isPhotoOnly ? 'ยืนยันล้างรูปเก่า' : 'ยืนยันลบรายการเก่า',
+      onConfirm: async () => {
+        setIsSyncing(true);
+        try {
+          let nextAttendance = attendanceRef.current;
+          let nextLeaves = leavesRef.current;
+
+          if (isPhotoOnly) {
+            const updatedAttList: AttendanceRecord[] = [];
+            nextAttendance = attendanceRef.current.map((rec) => {
+              if (!attIdSet.has(rec.id)) return rec;
+              if (!rec.checkInPhotoUrl && !rec.checkOutPhotoUrl) return rec;
+              const updated = {
+                ...rec,
+                checkInPhotoUrl: '',
+                checkOutPhotoUrl: '',
+              };
+              updatedAttList.push(updated);
+              return updated;
+            });
+
+            const updatedLeaveList: LeaveRequest[] = [];
+            nextLeaves = leavesRef.current.map((lv) => {
+              if (!leaveIdSet.has(lv.id)) return lv;
+              if (!lv.evidenceUrl) return lv;
+              const updated = {
+                ...lv,
+                evidenceUrl: '',
+              };
+              updatedLeaveList.push(updated);
+              return updated;
+            });
+
+            updateAttendanceState(nextAttendance);
+            updateLeavesState(nextLeaves);
+
+            if (isVerifiedOwnerSession) {
+              await Promise.all([
+                ...updatedAttList.map((r) => ownerSaveAttendanceInFirestore(r)),
+                ...updatedLeaveList.map((l) => ownerSaveLeaveInFirestore(l)),
+              ]);
+            }
+          } else {
+            nextAttendance = attendanceRef.current.filter((r) => !attIdSet.has(r.id));
+            nextLeaves = leavesRef.current.filter((l) => !leaveIdSet.has(l.id));
+
+            updateAttendanceState(nextAttendance);
+            updateLeavesState(nextLeaves);
+
+            if (isVerifiedOwnerSession) {
+              await Promise.all([
+                ...payload.targetAttendanceIds.map((id) => deleteAttendanceInFirestore(id)),
+                ...payload.targetLeaveIds.map((id) => deleteLeaveInFirestore(id)),
+              ]);
+            }
+          }
+
+          const token = await getAccessToken();
+          if (token && settings.spreadsheetId) {
+            await writeAttendanceLogToSheet(token, settings.spreadsheetId, nextAttendance);
+            await writeLeaveRequestsToSheet(token, settings.spreadsheetId, nextLeaves);
+          }
+
+          showToast(
+            'success',
+            isPhotoOnly
+              ? `ล้างรูปเก่าในช่วง ${payload.scopeLabel} เรียบร้อยแล้ว`
+              : `ลบรายการเก่าในช่วง ${payload.scopeLabel} เรียบร้อยแล้ว`
+          );
+        } catch (err: any) {
+          showToast('error', err?.message || 'เกิดข้อผิดพลาดในการล้างข้อมูลเก่า');
+        } finally {
+          setIsSyncing(false);
+        }
+      },
+    });
+  };
+
   const baseEmployeeNavItems: {
     id: AppTab;
     label: string;
@@ -1751,10 +2155,13 @@ export default function App() {
             isAdminUnlocked={isAdminUnlocked}
             googleUser={googleUser}
             isGoogleConnected={isGoogleConnected}
+            isOffloadingPhotos={isOffloadingPhotos}
             onUnlockAdmin={() => setIsAdminUnlocked(true)}
             onLockAdmin={() => setIsAdminUnlocked(false)}
             onGoogleSignIn={handleGoogleSignIn}
             onSetupOrSyncSheet={handleSetupOrSyncSheet}
+            onOffloadPhotosToDrive={handleOffloadPhotosToDrive}
+            onCleanupOldData={handleCleanupOldData}
             onReviewLeave={handleReviewLeave}
             onMarkAbsent={handleMarkAbsent}
             onSaveManualAttendance={handleSaveManualAttendance}

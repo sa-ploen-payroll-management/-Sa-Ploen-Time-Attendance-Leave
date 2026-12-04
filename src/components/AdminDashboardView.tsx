@@ -10,12 +10,15 @@ import {
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  HardDrive,
+  ImageOff,
   Lock,
   Mail,
   Pencil,
   Plus,
   ShieldAlert,
   Trash2,
+  UploadCloud,
   UserX,
   X,
 } from 'lucide-react';
@@ -40,6 +43,8 @@ import {
   formatThaiDateFromKey,
   getLocalDateKey,
   getLocalMonthKey,
+  getMonthsAgoDateKey,
+  getMonthsAgoMonthKey,
 } from '../utils/geoAndTime';
 import { AdminPinGate } from './AdminPinGate';
 
@@ -50,10 +55,18 @@ interface AdminDashboardViewProps {
   isAdminUnlocked: boolean;
   googleUser: User | null;
   isGoogleConnected: boolean;
+  isOffloadingPhotos: boolean;
   onUnlockAdmin: () => void;
   onLockAdmin: () => void;
   onGoogleSignIn: () => Promise<void>;
   onSetupOrSyncSheet: (direction: 'auto' | 'pull' | 'push') => Promise<void>;
+  onOffloadPhotosToDrive: () => Promise<void>;
+  onCleanupOldData: (payload: {
+    mode: 'clear_photos' | 'delete_records';
+    scopeLabel: string;
+    targetAttendanceIds: string[];
+    targetLeaveIds: string[];
+  }) => Promise<void>;
   onReviewLeave: (
     leave: LeaveRequest,
     decision: 'อนุมัติแล้ว' | 'ไม่อนุมัติ',
@@ -116,10 +129,13 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   isAdminUnlocked,
   googleUser,
   isGoogleConnected,
+  isOffloadingPhotos,
   onUnlockAdmin,
   onLockAdmin,
   onGoogleSignIn,
   onSetupOrSyncSheet,
+  onOffloadPhotosToDrive,
+  onCleanupOldData,
   onReviewLeave,
   onMarkAbsent,
   onSaveManualAttendance,
@@ -171,6 +187,10 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
   const [leaveNotifyEmail, setLeaveNotifyEmail] = useState(false);
   const [leaveModalError, setLeaveModalError] = useState('');
 
+  // Storage & Old Data Cleanup state
+  const [cleanupScope, setCleanupScope] = useState<'month' | 'older_3m' | 'older_6m'>('month');
+  const [cleanupMonth, setCleanupMonth] = useState(() => getMonthsAgoMonthKey(3));
+
   const filteredAttendance = useMemo(() => {
     return attendance
       .filter((r) => {
@@ -212,6 +232,82 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
         .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
     [leaves]
   );
+
+  const storageSummary = useMemo(() => {
+    let inlineCount = 0;
+    let inlineChars = 0;
+    let driveLinkCount = 0;
+
+    const inspectUrl = (url: string) => {
+      if (!url) return;
+      if (url.startsWith('data:')) {
+        inlineCount += 1;
+        inlineChars += url.length;
+      } else if (url.startsWith('http')) {
+        driveLinkCount += 1;
+      }
+    };
+
+    for (const r of attendance) {
+      inspectUrl(r.checkInPhotoUrl);
+      inspectUrl(r.checkOutPhotoUrl);
+    }
+    for (const l of leaves) {
+      inspectUrl(l.evidenceUrl);
+    }
+
+    const approxKb = Math.round((inlineChars * 0.75) / 1024);
+    const sizeLabel =
+      approxKb >= 1024 ? `${(approxKb / 1024).toFixed(2)} MB` : `${approxKb} KB`;
+
+    return { inlineCount, driveLinkCount, sizeLabel };
+  }, [attendance, leaves]);
+
+  const cleanupPreview = useMemo(() => {
+    const cutoff3m = getMonthsAgoDateKey(3);
+    const cutoff6m = getMonthsAgoDateKey(6);
+
+    const matchDate = (dateStr: string) => {
+      if (!dateStr) return false;
+      if (cleanupScope === 'month') return dateStr.startsWith(cleanupMonth);
+      if (cleanupScope === 'older_3m') return dateStr < cutoff3m;
+      return dateStr < cutoff6m;
+    };
+
+    const matchedAttendance = attendance.filter((r) => matchDate(r.date));
+    const matchedLeaves = leaves.filter((l) =>
+      matchDate(l.startDate || l.submittedAt.slice(0, 10))
+    );
+
+    const attendanceWithPhotos = matchedAttendance.filter(
+      (r) => Boolean(r.checkInPhotoUrl || r.checkOutPhotoUrl)
+    );
+    const leavesWithPhotos = matchedLeaves.filter((l) => Boolean(l.evidenceUrl));
+
+    let photoCount = 0;
+    for (const r of attendanceWithPhotos) {
+      if (r.checkInPhotoUrl) photoCount += 1;
+      if (r.checkOutPhotoUrl) photoCount += 1;
+    }
+    photoCount += leavesWithPhotos.length;
+
+    const scopeLabel =
+      cleanupScope === 'month'
+        ? `เดือน ${cleanupMonth}`
+        : cleanupScope === 'older_3m'
+          ? `เก่ากว่า 3 เดือน (ก่อน ${cutoff3m})`
+          : `เก่ากว่า 6 เดือน (ก่อน ${cutoff6m})`;
+
+    return {
+      scopeLabel,
+      matchedAttendanceIds: matchedAttendance.map((r) => r.id),
+      matchedLeaveIds: matchedLeaves.map((l) => l.id),
+      photoAttendanceIds: attendanceWithPhotos.map((r) => r.id),
+      photoLeaveIds: leavesWithPhotos.map((l) => l.id),
+      photoCount,
+      totalRecordsCount: matchedAttendance.length + matchedLeaves.length,
+    };
+  }, [attendance, leaves, cleanupScope, cleanupMonth]);
 
   const stats = useMemo(() => {
     let normalCount = 0;
@@ -1304,6 +1400,168 @@ export const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({
             </table>
           </div>
         )}
+      </section>
+
+      {/* Storage Optimization & Old Data Cleanup */}
+      <section className="bg-white border border-[#E5DCCF] rounded-2xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <HardDrive className="w-5 h-5 text-[#8B6F4E]" />
+            <div>
+              <h3 className="text-base font-semibold text-[#2C221A]">
+                จัดการพื้นที่เก็บข้อมูลและล้างรูปเก่า
+              </h3>
+              <p className="text-xs text-[#756556] mt-0.5">
+                ย้ายรูปถ่ายจากมือถือไปเก็บใน Google Drive อัตโนมัติ และล้างรูปหรือข้อมูลเก่าเกิน 3–6 เดือนเพื่อประหยัดพื้นที่
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isOffloadingPhotos}
+            onClick={() =>
+              isGoogleConnected ? onOffloadPhotosToDrive() : onGoogleSignIn()
+            }
+            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] hover:bg-[#F3ECE2] text-xs font-medium text-[#5C4430] inline-flex items-center justify-center gap-1.5 disabled:opacity-60 whitespace-nowrap"
+          >
+            <UploadCloud className="w-4 h-4 text-[#8B6F4E]" />
+            <span>
+              {isOffloadingPhotos
+                ? 'กำลังย้ายรูปเข้า Google Drive...'
+                : isGoogleConnected
+                  ? 'ย้ายรูปเข้า Google Drive ตอนนี้'
+                  : 'เชื่อมต่อ Google เพื่อย้ายรูปเข้า Drive'}
+            </span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs text-[#756556]">รูปที่ยังค้างในฐานข้อมูล (รอส่งเข้า Drive)</p>
+              <p className="text-lg font-semibold text-[#2C221A] font-mono-tabular mt-0.5">
+                {storageSummary.inlineCount} รูป{' '}
+                <span className="text-xs font-normal text-[#756556]">
+                  ({storageSummary.sizeLabel})
+                </span>
+              </p>
+            </div>
+            <span
+              className={`text-[11px] font-medium px-2.5 py-1 rounded-lg ${
+                storageSummary.inlineCount === 0
+                  ? 'bg-[#F0FDF4] text-[#15803D]'
+                  : 'bg-[#FFFBEB] text-[#B45309]'
+              }`}
+            >
+              {storageSummary.inlineCount === 0 ? 'พื้นที่โล่งแล้ว' : 'พร้อมย้ายอัตโนมัติ'}
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs text-[#756556]">รูปที่เก็บเป็นลิงก์ Google Drive แล้ว</p>
+              <p className="text-lg font-semibold text-[#15803D] font-mono-tabular mt-0.5">
+                {storageSummary.driveLinkCount} รูป
+              </p>
+            </div>
+            <span className="text-[11px] text-[#756556]">แทบไม่กินพื้นที่ฐานข้อมูล</span>
+          </div>
+        </div>
+
+        <div className="pt-4 border-t border-[#F3ECE2] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-[#5C4430]">เลือกช่วงเวลาล้างข้อมูล:</span>
+              <div className="inline-flex rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] p-1">
+                {(
+                  [
+                    { id: 'month', label: 'ตามเดือนที่เลือก' },
+                    { id: 'older_3m', label: 'เก่ากว่า 3 เดือน' },
+                    { id: 'older_6m', label: 'เก่ากว่า 6 เดือน' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCleanupScope(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      cleanupScope === opt.id
+                        ? 'bg-white text-[#2C221A] shadow-xs border border-[#D7CBB9]'
+                        : 'text-[#756556] hover:text-[#2C221A]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {cleanupScope === 'month' && (
+                <input
+                  type="month"
+                  value={cleanupMonth}
+                  onChange={(e) => setCleanupMonth(e.target.value)}
+                  className="h-9 px-3 rounded-xl border border-[#D7CBB9] bg-[#FAF7F2] text-xs font-mono-tabular text-[#2C221A]"
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[#FAF7F2] border border-[#E5DCCF] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="text-xs text-[#5C4430] space-y-0.5">
+              <p>
+                ช่วง <strong className="text-[#2C221A]">{cleanupPreview.scopeLabel}</strong>: พบประวัติลงเวลาและใบลารวม{' '}
+                <strong className="font-mono-tabular text-[#2C221A]">
+                  {cleanupPreview.totalRecordsCount}
+                </strong>{' '}
+                รายการ (มีรูปถ่าย/หลักฐาน{' '}
+                <strong className="font-mono-tabular text-[#2C221A]">
+                  {cleanupPreview.photoCount}
+                </strong>{' '}
+                รูป)
+              </p>
+              <p className="text-[11px] text-[#756556]">
+                แนะนำให้กด &ldquo;ล้างเฉพาะรูปเก่า&rdquo; เพื่อเก็บประวัติเวลาเข้า-ออกงานและใบลาไว้ดูย้อนหลังได้ หรือซิงค์ Google Sheets ก่อนลบรายการเก่าทั้งหมด
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={cleanupPreview.photoCount === 0}
+                onClick={() =>
+                  onCleanupOldData({
+                    mode: 'clear_photos',
+                    scopeLabel: cleanupPreview.scopeLabel,
+                    targetAttendanceIds: cleanupPreview.photoAttendanceIds,
+                    targetLeaveIds: cleanupPreview.photoLeaveIds,
+                  })
+                }
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D7CBB9] bg-white hover:bg-[#F3ECE2] text-xs font-medium text-[#5C4430] inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <ImageOff className="w-3.5 h-3.5 text-[#8B6F4E]" />
+                <span>ล้างเฉพาะรูปเก่า ({cleanupPreview.photoCount})</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={cleanupPreview.totalRecordsCount === 0}
+                onClick={() =>
+                  onCleanupOldData({
+                    mode: 'delete_records',
+                    scopeLabel: cleanupPreview.scopeLabel,
+                    targetAttendanceIds: cleanupPreview.matchedAttendanceIds,
+                    targetLeaveIds: cleanupPreview.matchedLeaveIds,
+                  })
+                }
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-medium text-[#B91C1C] inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ลบรายการเก่าทั้งหมด ({cleanupPreview.totalRecordsCount})</span>
+              </button>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Mark Absent Modal */}
